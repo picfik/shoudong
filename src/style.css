@@ -48,6 +48,9 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .topbar-actions { display: flex; align-items: center; gap: 18px; }
 .sync-status { display: flex; align-items: center; gap: 7px; color: #78847d; font-size: 10px; }
 .sync-status i { width: 7px; height: 7px; background: #72a98a; border-radius: 50%; box-shadow: 0 0 0 3px #72a98a1c; }
+.sync-status.error { color: #ad6459; }
+.sync-status.error i { background: #c05f51; box-shadow: 0 0 0 3px #c05f511c; }
+.database-error { margin: 0 0 16px; padding: 11px 13px; color: #a64e43; background: #fbefed; border: 1px solid #f2d9d4; border-radius: 7px; font-size: 11px; line-height: 1.6; }
 .install-button { padding: 7px 11px; color: var(--green); background: #edf4ef; border: 1px solid #dfeae1; border-radius: 7px; font-size: 11px; font-weight: 600; }
 .mobile-brand { display: none; }
 .content { width: min(1120px, 100%); margin: 0 auto; padding: 39px 45px 30px; }

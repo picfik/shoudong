@@ -7,19 +7,15 @@ import {
   type Trade,
   type TradeSide
 } from './lib/portfolio'
+import {
+  exportDatabaseFile,
+  importDatabaseFile,
+  loadTrades,
+  saveTrades
+} from './lib/storage'
 
-const STORAGE_KEY = 'shoudong-etf-trades-v1'
 const BUY_BUDGET = 10_000
 type Page = 'overview' | 'entry'
-
-function readTrades(): Trade[] {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]')
-    return isTradeList(saved) ? saved : []
-  } catch {
-    return []
-  }
-}
 
 function money(value: number): string {
   return new Intl.NumberFormat('zh-CN', {
@@ -70,7 +66,9 @@ function Icon({
 }
 
 function App() {
-  const [trades, setTrades] = useState<Trade[]>(readTrades)
+  const [trades, setTrades] = useState<Trade[]>([])
+  const [storageState, setStorageState] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [storageError, setStorageError] = useState('')
   const [page, setPage] = useState<Page>('overview')
   const [side, setSide] = useState<TradeSide>('buy')
   const [notice, setNotice] = useState('')
@@ -83,8 +81,23 @@ function App() {
   )
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(trades))
-  }, [trades])
+    let active = true
+    void loadTrades()
+      .then((savedTrades) => {
+        if (!active) return
+        setTrades(savedTrades)
+        setStorageState('ready')
+      })
+      .catch((error: unknown) => {
+        if (!active) return
+        const message = error instanceof Error ? error.message : '无法打开 SQLite 数据库'
+        setStorageError(message)
+        setStorageState('error')
+      })
+    return () => {
+      active = false
+    }
+  }, [])
 
   useEffect(() => {
     const handler = (event: Event) => {
@@ -100,38 +113,55 @@ function App() {
     window.setTimeout(() => setNotice(''), 3500)
   }
 
-  function addTrade(trade: Trade) {
-    setTrades((current) => [...current, trade])
-    setPage('overview')
-    showNotice(`${trade.side === 'buy' ? '买入' : '卖出'}记录已保存`)
+  async function addTrade(trade: Trade) {
+    const updated = [...trades, trade]
+    try {
+      await saveTrades(updated)
+      setTrades(updated)
+      setPage('overview')
+      showNotice(`${trade.side === 'buy' ? '买入' : '卖出'}记录已保存到 SQLite`)
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : '保存 SQLite 数据库失败')
+    }
   }
 
-  function exportData() {
-    const blob = new Blob([JSON.stringify(trades, null, 2)], {
-      type: 'application/json'
-    })
-    const url = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = `手动-etf-交易记录-${today()}.json`
-    anchor.click()
-    URL.revokeObjectURL(url)
-    showNotice('备份文件已导出')
+  async function exportData() {
+    try {
+      const bytes = await exportDatabaseFile()
+      const blob = new Blob([new Uint8Array(bytes).buffer], {
+        type: 'application/vnd.sqlite3'
+      })
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = `shoudong-trades-${today()}.sqlite`
+      anchor.click()
+      URL.revokeObjectURL(url)
+      showNotice('SQLite 数据库文件已导出')
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : '导出 SQLite 数据库失败')
+    }
   }
 
   async function importData(file: File | undefined) {
     if (!file) return
     try {
-      const parsed: unknown = JSON.parse(await file.text())
-      if (!isTradeList(parsed)) {
-        throw new Error('备份文件格式不正确，未导入任何记录')
-      }
-      setTrades((current) => {
-        const merged = new Map(current.map((trade) => [trade.id, trade]))
+      if (/\.(sqlite|db)$/i.test(file.name)) {
+        const importedTrades = await importDatabaseFile(file)
+        setTrades(importedTrades)
+        showNotice(`已导入 ${importedTrades.length} 条 SQLite 记录`)
+      } else {
+        const parsed: unknown = JSON.parse(await file.text())
+        if (!isTradeList(parsed)) {
+          throw new Error('备份文件格式不正确，未导入任何记录')
+        }
+        const merged = new Map(trades.map((trade) => [trade.id, trade]))
         for (const trade of parsed) merged.set(trade.id, trade)
-        return [...merged.values()]
-      })
-      showNotice(`已导入 ${parsed.length} 条记录（重复记录自动合并）`)
+        const updated = [...merged.values()]
+        await saveTrades(updated)
+        setTrades(updated)
+        showNotice(`已导入 ${parsed.length} 条记录（重复记录自动合并）`)
+      }
     } catch (error) {
       showNotice(error instanceof Error ? error.message : '无法读取备份文件')
     } finally {
@@ -139,11 +169,17 @@ function App() {
     }
   }
 
-  function deleteTrade(trade: Trade) {
+  async function deleteTrade(trade: Trade) {
     const label = `${trade.date} ${trade.code} ${trade.side === 'buy' ? '买入' : '卖出'}`
     if (!window.confirm(`删除这条${label}记录？统计数据会随之重新计算。`)) return
-    setTrades((current) => current.filter((item) => item.id !== trade.id))
-    showNotice('记录已删除')
+    const updated = trades.filter((item) => item.id !== trade.id)
+    try {
+      await saveTrades(updated)
+      setTrades(updated)
+      showNotice('记录已删除')
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : '保存删除操作失败')
+    }
   }
 
   async function installApp() {
@@ -164,7 +200,7 @@ function App() {
           <button className={page === 'overview' ? 'nav-item active' : 'nav-item'} onClick={() => setPage('overview')}>
             <Icon name="grid" />交易总览
           </button>
-          <button className={page === 'entry' ? 'nav-item active' : 'nav-item'} onClick={() => setPage('entry')}>
+          <button className={page === 'entry' ? 'nav-item active' : 'nav-item'} disabled={storageState !== 'ready'} onClick={() => setPage('entry')}>
             <Icon name="plus" />录入交易
           </button>
         </nav>
@@ -172,7 +208,7 @@ function App() {
           <div className="privacy-card">
             <span className="privacy-icon"><Icon name="spark" size={16} /></span>
             <strong>只属于你的账本</strong>
-            <p>数据仅保存在当前设备，不会上传到任何服务器。</p>
+            <p>新增交易仅保存在当前设备，不会自动上传到 GitHub。</p>
           </div>
           <span className="sidebar-version">ETF LEDGER <span>·</span> 1.0</span>
         </div>
@@ -184,19 +220,25 @@ function App() {
           <div className="breadcrumbs"><span>工作台</span><span className="crumb-slash">/</span><strong>{page === 'overview' ? '交易总览' : '录入交易'}</strong></div>
           <div className="topbar-actions">
             {installPrompt && <button className="install-button" onClick={installApp}>安装应用</button>}
-            <span className="sync-status"><i />本地保存</span>
+            <span className={`sync-status ${storageState}`}><i />{storageState === 'ready' ? 'SQLite 本地保存' : storageState === 'loading' ? '正在载入 SQLite' : 'SQLite 加载失败'}</span>
           </div>
         </header>
 
         <div className="content">
+          {storageError && <div className="database-error" role="alert">{storageError}</div>}
           {page === 'overview' ? (
             <Overview
               portfolio={portfolio}
               trades={trades}
-              onNewTrade={(nextSide = 'buy') => { setSide(nextSide); setPage('entry') }}
+              onNewTrade={(nextSide = 'buy') => {
+                if (storageState !== 'ready') return
+                setSide(nextSide)
+                setPage('entry')
+              }}
               onDelete={deleteTrade}
               onExport={exportData}
               onImport={() => importRef.current?.click()}
+              storageReady={storageState === 'ready'}
             />
           ) : (
             <EntryPage
@@ -209,7 +251,7 @@ function App() {
             />
           )}
         </div>
-        <input ref={importRef} className="visually-hidden" type="file" accept="application/json,.json" onChange={(event) => void importData(event.target.files?.[0])} />
+        <input ref={importRef} className="visually-hidden" type="file" accept="application/json,.json,.sqlite,.db,application/vnd.sqlite3" onChange={(event) => void importData(event.target.files?.[0])} />
       </main>
       {notice && <div className="toast" role="status">{notice}</div>}
     </div>
@@ -222,14 +264,16 @@ function Overview({
   onNewTrade,
   onDelete,
   onExport,
-  onImport
+  onImport,
+  storageReady
 }: {
   portfolio: ReturnType<typeof calculatePortfolio>
   trades: Trade[]
   onNewTrade: (side?: TradeSide) => void
-  onDelete: (trade: Trade) => void
-  onExport: () => void
+  onDelete: (trade: Trade) => void | Promise<void>
+  onExport: () => void | Promise<void>
   onImport: () => void
+  storageReady: boolean
 }) {
   const latestTrades = [...trades].sort(
     (a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt
@@ -243,7 +287,7 @@ function Overview({
           <h1>交易总览<span className="heading-period">· 一目了然</span></h1>
           <p>每一次买入和卖出，都是策略的记录，也是下一次决策的参考。</p>
         </div>
-        <button className="primary-button" onClick={() => onNewTrade('buy')}>
+        <button className="primary-button" onClick={() => onNewTrade('buy')} disabled={!storageReady}>
           <Icon name="plus" size={17} />录入一笔交易
         </button>
       </section>
@@ -285,8 +329,8 @@ function Overview({
         <div className="section-heading history-heading">
           <div><h2>最近交易</h2><p>买入与卖出记录均保存在此设备</p></div>
           <div className="history-actions">
-            <button className="quiet-button" onClick={onImport}><Icon name="upload" size={15} />导入备份</button>
-            <button className="quiet-button" onClick={onExport} disabled={trades.length === 0}><Icon name="download" size={15} />导出备份</button>
+            <button className="quiet-button" onClick={onImport} disabled={!storageReady}><Icon name="upload" size={15} />导入备份</button>
+            <button className="quiet-button" onClick={onExport} disabled={!storageReady}><Icon name="download" size={15} />导出 SQLite</button>
             <button className="text-button" onClick={() => onNewTrade('sell')}>录入卖出<Icon name="arrow" size={15} /></button>
           </div>
         </div>
@@ -369,7 +413,7 @@ function EmptyState({
   action: string
   onClick: () => void
 }) {
-  return <div className="empty-state"><span className="empty-icon"><Icon name="chart" size={20} /></span><strong>{title}</strong><p>{description}</p><button className="quiet-button empty-action" onClick={onClick}>{action}<Icon name="arrow" size={15} /></button></div>
+  return <div className="empty-state"><span className="empty-icon"><Icon name="chart" size={20} /></span><strong>{title}</strong><p>{description}</p>  <button className="quiet-button empty-action" onClick={onClick}>{action}<Icon name="arrow" size={15} /></button></div>
 }
 
 function EntryPage({

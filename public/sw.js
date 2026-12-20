@@ -9,7 +9,8 @@ self.addEventListener('install', (event) => {
           './',
           './index.html',
           './manifest.webmanifest',
-          './icon.svg'
+          './icon.svg',
+          './trades.sqlite'
         ])
       )
       .then(() => self.skipWaiting())

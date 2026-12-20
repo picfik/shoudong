@@ -8,17 +8,20 @@
     "check": "tsc -b --pretty false",
     "build": "npm run check && vite build",
     "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test tests/*.test.mjs",
+    "db:init": "node --disable-warning=ExperimentalWarning --experimental-strip-types scripts/init-database.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
     "react": "latest",
-    "react-dom": "latest"
+    "react-dom": "latest",
+    "sql.js": "^1.17.0"
   },
   "devDependencies": {
-    "@vitejs/plugin-react": "latest",
+    "@types/node": "latest",
     "@types/react": "latest",
     "@types/react-dom": "latest",
-    "@types/node": "latest",
+    "@types/sql.js": "^1.16.1",
+    "@vitejs/plugin-react": "latest",
     "typescript": "latest",
     "vite": "latest"
   }
