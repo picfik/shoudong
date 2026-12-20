@@ -100,6 +100,13 @@ function App() {
     () => new Map(trades.map((trade) => [trade.code, trade.name])),
     [trades]
   )
+  const recentCode = useMemo(
+    () => trades.reduce<Trade | undefined>(
+      (latest, trade) => !latest || trade.createdAt > latest.createdAt ? trade : latest,
+      undefined
+    )?.code ?? '',
+    [trades]
+  )
 
   useEffect(() => {
     let active = true
@@ -324,6 +331,7 @@ function App() {
               setSide={setSide}
               positions={portfolio.positions}
               knownNames={knownNames}
+              initialCode={recentCode}
               onSave={addTrade}
               onCancel={() => setPage('overview')}
             />
@@ -499,6 +507,7 @@ function EntryPage({
   setSide,
   positions,
   knownNames,
+  initialCode,
   onSave,
   onCancel
 }: {
@@ -506,10 +515,11 @@ function EntryPage({
   setSide: (side: TradeSide) => void
   positions: ReturnType<typeof calculatePortfolio>['positions']
   knownNames: Map<string, string>
+  initialCode: string
   onSave: (trade: Trade) => void
   onCancel: () => void
 }) {
-  const [code, setCode] = useState('')
+  const [code, setCode] = useState(initialCode)
   const [name, setName] = useState('')
   const [priceInput, setPriceInput] = useState('')
   const [date, setDate] = useState(today)
