@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { FormEvent, ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { lookupEtf } from './lib/etf'
 import {
   calculatePortfolio,
@@ -14,11 +14,7 @@ import {
   saveTrades,
   deleteTrade as removeTrade
 } from './lib/storage'
-import {
-  getGitHubToken,
-  setGitHubToken,
-  syncDatabaseWithGitHub
-} from './lib/github-sync'
+import { syncDatabaseWithOSS } from './lib/oss-sync'
 
 const BUY_BUDGET = 10_000
 type Page = 'overview' | 'entry'
@@ -80,8 +76,6 @@ function App() {
   const [side, setSide] = useState<TradeSide>('buy')
   const [notice, setNotice] = useState('')
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null)
-  const [githubToken, setGithubTokenState] = useState('')
-  const [tokenDraft, setTokenDraft] = useState('')
   const [syncPanelOpen, setSyncPanelOpen] = useState(false)
   const [cloudStatus, setCloudStatus] = useState<CloudStatus>('disabled')
   const [cloudError, setCloudError] = useState('')
@@ -89,7 +83,7 @@ function App() {
   const syncingRef = useRef(false)
   const syncRequestedRef = useRef(false)
   const syncNotifyRef = useRef(false)
-  const runGitHubSyncRef = useRef<(notify: boolean) => Promise<void>>(() =>
+  const runOSSSyncRef = useRef<(notify: boolean) => Promise<void>>(() =>
     Promise.resolve()
   )
   const importRef = useRef<HTMLInputElement>(null)
@@ -119,18 +113,6 @@ function App() {
   }, [])
 
   useEffect(() => {
-    try {
-      const token = getGitHubToken()
-      setGithubTokenState(token)
-      setTokenDraft(token)
-      if (token) setCloudStatus('syncing')
-    } catch (error) {
-      setCloudStatus('error')
-      setCloudError(error instanceof Error ? error.message : '无法读取同步设置')
-    }
-  }, [])
-
-  useEffect(() => {
     const handler = (event: Event) => {
       event.preventDefault()
       setInstallPrompt(event as BeforeInstallPromptEvent)
@@ -144,8 +126,7 @@ function App() {
     window.setTimeout(() => setNotice(''), 3500)
   }, [])
 
-  const runGitHubSync = useCallback(async (notify = false) => {
-    if (!githubToken) return
+  const runOSSSync = useCallback(async (notify = false) => {
     if (syncingRef.current) {
       syncRequestedRef.current = true
       syncNotifyRef.current ||= notify
@@ -155,13 +136,13 @@ function App() {
     setCloudStatus('syncing')
     setCloudError('')
     try {
-      await syncDatabaseWithGitHub()
+      await syncDatabaseWithOSS()
       setTrades(await loadTrades())
       setCloudStatus('synced')
       setLastCloudSync(new Date().toLocaleTimeString('zh-CN'))
-      if (notify) showNotice('数据库已同步到 GitHub')
+      if (notify) showNotice('数据库已同步到 OSS')
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'GitHub 同步失败'
+      const message = error instanceof Error ? error.message : 'OSS 同步失败'
       setCloudStatus('error')
       setCloudError(message)
       try {
@@ -173,7 +154,7 @@ function App() {
         setStorageError(storageMessage)
         setStorageState('error')
       }
-      if (notify) showNotice(`本地已保存，GitHub 同步失败：${message}`)
+      if (notify) showNotice(`本地已保存，OSS 同步失败：${message}`)
     } finally {
       syncingRef.current = false
       if (syncRequestedRef.current) {
@@ -181,50 +162,19 @@ function App() {
         syncRequestedRef.current = false
         syncNotifyRef.current = false
         window.setTimeout(() => {
-          void runGitHubSyncRef.current(notifyNextSync)
+          void runOSSSyncRef.current(notifyNextSync)
         }, 0)
       }
     }
-  }, [githubToken, showNotice])
-  runGitHubSyncRef.current = runGitHubSync
+  }, [showNotice])
+  runOSSSyncRef.current = runOSSSync
 
   useEffect(() => {
-    if (!githubToken || storageState !== 'ready') {
-      if (!githubToken) setCloudStatus('disabled')
-      return
-    }
-    void runGitHubSync()
-    const timer = window.setInterval(() => void runGitHubSync(), 30_000)
+    if (storageState !== 'ready') return
+    void runOSSSync()
+    const timer = window.setInterval(() => void runOSSSync(), 30_000)
     return () => window.clearInterval(timer)
-  }, [githubToken, runGitHubSync, storageState])
-
-  function saveGitHubSettings(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    try {
-      if (!tokenDraft.trim()) {
-        throw new Error('请输入 GitHub fine-grained token')
-      }
-      setGitHubToken(tokenDraft)
-      setGithubTokenState(tokenDraft.trim())
-      setSyncPanelOpen(false)
-      showNotice('GitHub 同步设置已保存')
-    } catch (error) {
-      showNotice(error instanceof Error ? error.message : '无法保存 GitHub 同步设置')
-    }
-  }
-
-  function disableGitHubSync() {
-    try {
-      setGitHubToken('')
-      setGithubTokenState('')
-      setTokenDraft('')
-      setCloudStatus('disabled')
-      setCloudError('')
-      showNotice('已关闭此浏览器的 GitHub 同步')
-    } catch (error) {
-      showNotice(error instanceof Error ? error.message : '无法关闭 GitHub 同步')
-    }
-  }
+  }, [runOSSSync, storageState])
 
   async function addTrade(trade: Trade) {
     const updated = [...trades, trade]
@@ -233,7 +183,7 @@ function App() {
       setTrades(updated)
       setPage('overview')
       showNotice(`${trade.side === 'buy' ? '买入' : '卖出'}记录已保存到 SQLite`)
-      if (githubToken) await runGitHubSync(true)
+      await runOSSSync(true)
     } catch (error) {
       showNotice(error instanceof Error ? error.message : '保存 SQLite 数据库失败')
     }
@@ -264,7 +214,7 @@ function App() {
         const importedTrades = await importDatabaseFile(file)
         setTrades(importedTrades)
         showNotice(`已导入 ${importedTrades.length} 条 SQLite 记录`)
-        if (githubToken) await runGitHubSync(true)
+        await runOSSSync(true)
       } else {
         const parsed: unknown = JSON.parse(await file.text())
         if (!isTradeList(parsed)) {
@@ -276,7 +226,7 @@ function App() {
         await saveTrades(updated)
         setTrades(updated)
         showNotice(`已导入 ${parsed.length} 条记录（重复记录自动合并）`)
-        if (githubToken) await runGitHubSync(true)
+        await runOSSSync(true)
       }
     } catch (error) {
       showNotice(error instanceof Error ? error.message : '无法读取备份文件')
@@ -291,7 +241,7 @@ function App() {
     try {
       setTrades(await removeTrade(trade.id))
       showNotice('记录已删除')
-      if (githubToken) await runGitHubSync(true)
+      await runOSSSync(true)
     } catch (error) {
       showNotice(error instanceof Error ? error.message : '保存删除操作失败')
     }
@@ -323,7 +273,7 @@ function App() {
           <div className="privacy-card">
             <span className="privacy-icon"><Icon name="spark" size={16} /></span>
             <strong>你的账本 · 可选云同步</strong>
-            <p>GitHub 同步开启后，数据库会公开上传到项目仓库。</p>
+            <p>数据会通过阿里云 OSS 实时拉取并公开保存。</p>
           </div>
           <span className="sidebar-version">ETF LEDGER <span>·</span> 1.0</span>
         </div>
@@ -335,9 +285,9 @@ function App() {
           <div className="breadcrumbs"><span>工作台</span><span className="crumb-slash">/</span><strong>{page === 'overview' ? '交易总览' : '录入交易'}</strong></div>
           <div className="topbar-actions">
             {installPrompt && <button className="install-button" onClick={installApp}>安装应用</button>}
-            <span className={`sync-status ${cloudStatus === 'error' ? 'error' : ''}`}><i />{cloudStatus === 'syncing' ? '正在同步 GitHub' : cloudStatus === 'synced' ? 'GitHub 已同步' : cloudStatus === 'error' ? 'GitHub 同步异常' : storageState === 'ready' ? 'SQLite 本地保存' : storageState === 'loading' ? '正在载入 SQLite' : 'SQLite 加载失败'}</span>
+            <span className={`sync-status ${cloudStatus === 'error' ? 'error' : ''}`}><i />{cloudStatus === 'syncing' ? '正在同步 OSS' : cloudStatus === 'synced' ? 'OSS 已同步' : cloudStatus === 'error' ? 'OSS 同步异常' : storageState === 'ready' ? 'SQLite 本地保存' : storageState === 'loading' ? '正在载入 SQLite' : 'SQLite 加载失败'}</span>
             <button className="install-button" onClick={() => setSyncPanelOpen((open) => !open)}>
-              {syncPanelOpen ? '关闭设置' : 'GitHub 同步设置'}
+              {syncPanelOpen ? '关闭设置' : 'OSS 同步设置'}
             </button>
           </div>
         </header>
@@ -345,34 +295,19 @@ function App() {
         <div className="content">
           {storageError && <div className="database-error" role="alert">{storageError}</div>}
           {syncPanelOpen && (
-            <section className="sync-panel" aria-label="GitHub 同步设置">
+            <section className="sync-panel" aria-label="OSS 同步设置">
               <div className="sync-panel-heading">
-                <div><h2>跨设备同步</h2><p>同步至 picfik/shoudong 的 public/trades.sqlite</p></div>
+                <div><h2>跨设备同步</h2><p>同步至 shoudong1 OSS 的 trades.sqlite</p></div>
                 {lastCloudSync && <span>上次同步 {lastCloudSync}</span>}
               </div>
               <p className="sync-warning">
-                这是公开仓库：上传的交易记录和策略说明会对所有人可见，也会进入 Git 提交历史。
-                每台设备需设置一个仅授予此仓库 Contents 读写权限的 fine-grained token。
-                令牌保存在当前浏览器中；此应用没有后端代理。
+                数据库公开存储在阿里云 OSS；保存后立即上传，打开页面和每 30 秒会拉取最新版本。
+                此应用没有后端代理，必须先在 OSS Bucket 中配置公开读取、公开上传、和浏览器跨域权限。
               </p>
               {cloudError && <div className="database-error" role="alert">{cloudError}</div>}
-              <form className="sync-form" onSubmit={saveGitHubSettings}>
-                <label className="field-label" htmlFor="github-token">GitHub fine-grained token</label>
-                <input
-                  id="github-token"
-                  className="text-input"
-                  type="password"
-                  autoComplete="new-password"
-                  value={tokenDraft}
-                  onChange={(event) => setTokenDraft(event.target.value)}
-                  placeholder="github_pat_…"
-                  required
-                />
-                <div className="sync-actions">
-                  {githubToken && <button className="cancel-button" type="button" onClick={disableGitHubSync}>关闭并移除此设备令牌</button>}
-                  <button className="primary-button" type="submit">保存并开始同步</button>
-                </div>
-              </form>
+              <div className="sync-actions">
+                <button className="primary-button" type="button" onClick={() => void runOSSSync(true)}>立即同步</button>
+              </div>
             </section>
           )}
           {page === 'overview' ? (
@@ -476,7 +411,7 @@ function Overview({
 
       <section className="section-block history-section">
         <div className="section-heading history-heading">
-          <div><h2>最近交易</h2><p>记录保存在此设备；开启后会同步至 GitHub</p></div>
+          <div><h2>最近交易</h2><p>记录保存在此设备并同步至阿里云 OSS</p></div>
           <div className="history-actions">
             <button className="quiet-button" onClick={onImport} disabled={!storageReady}><Icon name="upload" size={15} />导入备份</button>
             <button className="quiet-button" onClick={onExport} disabled={!storageReady}><Icon name="download" size={15} />导出 SQLite</button>
@@ -530,7 +465,7 @@ function Overview({
         )}
       </section>
 
-      <footer className="page-footer"><span>盈亏和收益率按成交金额计算，未计入手续费、税费及分红。</span><span>开启 GitHub 同步后，仓库中的数据库对公众可见；请勿存储敏感内容。</span></footer>
+      <footer className="page-footer"><span>盈亏和收益率按成交金额计算，未计入手续费、税费及分红。</span><span>OSS 数据库公开可见，请勿存储敏感内容。</span></footer>
     </>
   )
 }

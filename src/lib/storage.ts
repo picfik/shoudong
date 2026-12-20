@@ -218,7 +218,7 @@ export async function mergeRemoteDatabase(
       `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'trades'`
     )
     if (table.length === 0) {
-      throw new Error('GitHub 上的 SQLite 文件没有 ETF 交易记录表')
+      throw new Error('OSS 上的 SQLite 文件没有 ETF 交易记录表')
     }
     importedDatabase.run(TRADE_SCHEMA)
 
@@ -253,7 +253,7 @@ export async function inspectDatabaseSnapshot(
       `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'trades'`
     )
     if (table.length === 0) {
-      throw new Error('GitHub 上的 SQLite 文件没有 ETF 交易记录表')
+      throw new Error('OSS 上的 SQLite 文件没有 ETF 交易记录表')
     }
     database.run(TRADE_SCHEMA)
     return {
