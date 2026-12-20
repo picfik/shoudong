@@ -3,7 +3,6 @@ import type { FormEvent, ReactNode } from 'react'
 import { lookupEtf } from './lib/etf'
 import {
   calculatePortfolio,
-  isTradeList,
   type Trade,
   type TradeSide
 } from './lib/portfolio'
@@ -14,11 +13,12 @@ import {
   saveTrades,
   deleteTrade as removeTrade
 } from './lib/storage'
-import { syncDatabaseWithOSS } from './lib/oss-sync'
+import { pushDatabaseToOSS, syncDatabaseWithOSS } from './lib/oss-sync'
 
 const BUY_BUDGET = 10_000
 type Page = 'overview' | 'entry'
 type CloudStatus = 'disabled' | 'syncing' | 'synced' | 'error'
+type SyncMode = 'pull' | 'push'
 
 function money(value: number): string {
   return new Intl.NumberFormat('zh-CN', {
@@ -83,7 +83,8 @@ function App() {
   const syncingRef = useRef(false)
   const syncRequestedRef = useRef(false)
   const syncNotifyRef = useRef(false)
-  const runOSSSyncRef = useRef<(notify: boolean) => Promise<void>>(() =>
+  const pendingModeRef = useRef<SyncMode>('pull')
+  const runOSSSyncRef = useRef<(mode: SyncMode, notify: boolean) => Promise<void>>(() =>
     Promise.resolve()
   )
   const importRef = useRef<HTMLInputElement>(null)
@@ -103,7 +104,7 @@ function App() {
       })
       .catch((error: unknown) => {
         if (!active) return
-        const message = error instanceof Error ? error.message : '无法打开 SQLite 数据库'
+        const message = error instanceof Error ? error.message : '无法读取本地数据'
         setStorageError(message)
         setStorageState('error')
       })
@@ -126,17 +127,19 @@ function App() {
     window.setTimeout(() => setNotice(''), 3500)
   }, [])
 
-  const runOSSSync = useCallback(async (notify = false) => {
+  const runOSSSync = useCallback(async (mode: SyncMode, notify = false) => {
     if (syncingRef.current) {
       syncRequestedRef.current = true
       syncNotifyRef.current ||= notify
+      if (mode === 'push') pendingModeRef.current = 'push'
       return
     }
     syncingRef.current = true
     setCloudStatus('syncing')
     setCloudError('')
     try {
-      await syncDatabaseWithOSS()
+      if (mode === 'push') await pushDatabaseToOSS()
+      else await syncDatabaseWithOSS()
       setTrades(await loadTrades())
       setCloudStatus('synced')
       setLastCloudSync(new Date().toLocaleTimeString('zh-CN'))
@@ -150,7 +153,7 @@ function App() {
       } catch (loadError) {
         const storageMessage = loadError instanceof Error
           ? loadError.message
-          : '无法重新读取本地 SQLite 数据库'
+          : '无法重新读取本地数据'
         setStorageError(storageMessage)
         setStorageState('error')
       }
@@ -159,10 +162,12 @@ function App() {
       syncingRef.current = false
       if (syncRequestedRef.current) {
         const notifyNextSync = syncNotifyRef.current
+        const nextMode = pendingModeRef.current
         syncRequestedRef.current = false
         syncNotifyRef.current = false
+        pendingModeRef.current = 'pull'
         window.setTimeout(() => {
-          void runOSSSyncRef.current(notifyNextSync)
+          void runOSSSyncRef.current(nextMode, notifyNextSync)
         }, 0)
       }
     }
@@ -171,9 +176,7 @@ function App() {
 
   useEffect(() => {
     if (storageState !== 'ready') return
-    void runOSSSync()
-    const timer = window.setInterval(() => void runOSSSync(), 30_000)
-    return () => window.clearInterval(timer)
+    void runOSSSync('pull')
   }, [runOSSSync, storageState])
 
   async function addTrade(trade: Trade) {
@@ -182,52 +185,36 @@ function App() {
       await saveTrades(updated)
       setTrades(updated)
       setPage('overview')
-      showNotice(`${trade.side === 'buy' ? '买入' : '卖出'}记录已保存到 SQLite`)
-      await runOSSSync(true)
+      showNotice(`${trade.side === 'buy' ? '买入' : '卖出'}记录已保存`)
+      await runOSSSync('push', true)
     } catch (error) {
-      showNotice(error instanceof Error ? error.message : '保存 SQLite 数据库失败')
+      showNotice(error instanceof Error ? error.message : '保存记录失败')
     }
   }
 
   async function exportData() {
     try {
-      const bytes = await exportDatabaseFile()
-      const blob = new Blob([new Uint8Array(bytes).buffer], {
-        type: 'application/vnd.sqlite3'
-      })
+      const text = await exportDatabaseFile()
+      const blob = new Blob([text], { type: 'application/json' })
       const url = URL.createObjectURL(blob)
       const anchor = document.createElement('a')
       anchor.href = url
-      anchor.download = `shoudong-trades-${today()}.sqlite`
+      anchor.download = `shoudong-trades-${today()}.json`
       anchor.click()
       URL.revokeObjectURL(url)
-      showNotice('SQLite 数据库文件已导出')
+      showNotice('JSON 数据文件已导出')
     } catch (error) {
-      showNotice(error instanceof Error ? error.message : '导出 SQLite 数据库失败')
+      showNotice(error instanceof Error ? error.message : '导出 JSON 数据失败')
     }
   }
 
   async function importData(file: File | undefined) {
     if (!file) return
     try {
-      if (/\.(sqlite|db)$/i.test(file.name)) {
-        const importedTrades = await importDatabaseFile(file)
-        setTrades(importedTrades)
-        showNotice(`已导入 ${importedTrades.length} 条 SQLite 记录`)
-        await runOSSSync(true)
-      } else {
-        const parsed: unknown = JSON.parse(await file.text())
-        if (!isTradeList(parsed)) {
-          throw new Error('备份文件格式不正确，未导入任何记录')
-        }
-        const merged = new Map(trades.map((trade) => [trade.id, trade]))
-        for (const trade of parsed) merged.set(trade.id, trade)
-        const updated = [...merged.values()]
-        await saveTrades(updated)
-        setTrades(updated)
-        showNotice(`已导入 ${parsed.length} 条记录（重复记录自动合并）`)
-        await runOSSSync(true)
-      }
+      const importedTrades = await importDatabaseFile(file)
+      setTrades(importedTrades)
+      showNotice(`已导入 ${importedTrades.length} 条记录（重复记录自动合并）`)
+      await runOSSSync('push', true)
     } catch (error) {
       showNotice(error instanceof Error ? error.message : '无法读取备份文件')
     } finally {
@@ -241,7 +228,7 @@ function App() {
     try {
       setTrades(await removeTrade(trade.id))
       showNotice('记录已删除')
-      await runOSSSync(true)
+      await runOSSSync('push', true)
     } catch (error) {
       showNotice(error instanceof Error ? error.message : '保存删除操作失败')
     }
@@ -273,7 +260,7 @@ function App() {
           <div className="privacy-card">
             <span className="privacy-icon"><Icon name="spark" size={16} /></span>
             <strong>你的账本 · 可选云同步</strong>
-            <p>数据会通过阿里云 OSS 实时拉取并公开保存。</p>
+            <p>数据保存在本地，并通过阿里云 OSS 跨设备同步。</p>
           </div>
           <span className="sidebar-version">ETF LEDGER <span>·</span> 1.0</span>
         </div>
@@ -285,7 +272,7 @@ function App() {
           <div className="breadcrumbs"><span>工作台</span><span className="crumb-slash">/</span><strong>{page === 'overview' ? '交易总览' : '录入交易'}</strong></div>
           <div className="topbar-actions">
             {installPrompt && <button className="install-button" onClick={installApp}>安装应用</button>}
-            <span className={`sync-status ${cloudStatus === 'error' ? 'error' : ''}`}><i />{cloudStatus === 'syncing' ? '正在同步 OSS' : cloudStatus === 'synced' ? 'OSS 已同步' : cloudStatus === 'error' ? 'OSS 同步异常' : storageState === 'ready' ? 'SQLite 本地保存' : storageState === 'loading' ? '正在载入 SQLite' : 'SQLite 加载失败'}</span>
+            <span className={`sync-status ${cloudStatus === 'error' ? 'error' : ''}`}><i />{cloudStatus === 'syncing' ? '正在同步 OSS' : cloudStatus === 'synced' ? 'OSS 已同步' : cloudStatus === 'error' ? 'OSS 同步异常' : storageState === 'ready' ? '本地已保存' : storageState === 'loading' ? '正在载入数据' : '本地数据加载失败'}</span>
             <button className="install-button" onClick={() => setSyncPanelOpen((open) => !open)}>
               {syncPanelOpen ? '关闭设置' : 'OSS 同步设置'}
             </button>
@@ -297,16 +284,16 @@ function App() {
           {syncPanelOpen && (
             <section className="sync-panel" aria-label="OSS 同步设置">
               <div className="sync-panel-heading">
-                <div><h2>跨设备同步</h2><p>同步至 shoudong1 OSS 的 trades.sqlite</p></div>
+                <div><h2>跨设备同步</h2><p>同步至 shoudong1 OSS 的 trades.json</p></div>
                 {lastCloudSync && <span>上次同步 {lastCloudSync}</span>}
               </div>
               <p className="sync-warning">
-                数据库公开存储在阿里云 OSS；保存后立即上传，打开页面和每 30 秒会拉取最新版本。
+                数据库公开存储在阿里云 OSS；保存或删除后立即上传，打开页面时拉取最新版本。
                 此应用没有后端代理，必须先在 OSS Bucket 中配置公开读取、公开上传、和浏览器跨域权限。
               </p>
               {cloudError && <div className="database-error" role="alert">{cloudError}</div>}
               <div className="sync-actions">
-                <button className="primary-button" type="button" onClick={() => void runOSSSync(true)}>立即同步</button>
+                <button className="primary-button" type="button" onClick={() => void runOSSSync('push', true)}>立即同步</button>
               </div>
             </section>
           )}
@@ -335,7 +322,7 @@ function App() {
             />
           )}
         </div>
-        <input ref={importRef} className="visually-hidden" type="file" accept="application/json,.json,.sqlite,.db,application/vnd.sqlite3" onChange={(event) => void importData(event.target.files?.[0])} />
+        <input ref={importRef} className="visually-hidden" type="file" accept="application/json,.json" onChange={(event) => void importData(event.target.files?.[0])} />
       </main>
       {notice && <div className="toast" role="status">{notice}</div>}
     </div>
@@ -414,7 +401,7 @@ function Overview({
           <div><h2>最近交易</h2><p>记录保存在此设备并同步至阿里云 OSS</p></div>
           <div className="history-actions">
             <button className="quiet-button" onClick={onImport} disabled={!storageReady}><Icon name="upload" size={15} />导入备份</button>
-            <button className="quiet-button" onClick={onExport} disabled={!storageReady}><Icon name="download" size={15} />导出 SQLite</button>
+            <button className="quiet-button" onClick={onExport} disabled={!storageReady}><Icon name="download" size={15} />导出 JSON</button>
             <button className="text-button" onClick={() => onNewTrade('sell')}>录入卖出<Icon name="arrow" size={15} /></button>
           </div>
         </div>

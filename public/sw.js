@@ -1,4 +1,4 @@
-const CACHE_NAME = 'shoudong-etf-v1'
+const CACHE_NAME = 'shoudong-etf-v2'
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -9,8 +9,7 @@ self.addEventListener('install', (event) => {
           './',
           './index.html',
           './manifest.webmanifest',
-          './icon.svg',
-          './trades.sqlite'
+          './icon.svg'
         ])
       )
       .then(() => self.skipWaiting())

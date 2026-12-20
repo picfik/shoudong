@@ -1,18 +1,15 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
-import initSqlJs from 'sql.js'
 import {
-  mergeDatabaseSnapshots,
-  mergeDatabaseTrades,
-  readDeletedTradeIds,
-  readDatabaseTrades,
-  deleteDatabaseTrade,
-  replaceDatabaseTrades,
-  TRADE_SCHEMA
+  addTradeToDatabase,
+  createEmptyDatabase,
+  deleteTradeFromDatabase,
+  isJsonDatabase,
+  mergeDatabases,
+  parseJsonDatabase,
+  serializeJsonDatabase
 } from '../src/lib/database.ts'
-
-const SQL = await initSqlJs()
 
 const trade = (id, price = 3.5) => ({
   id,
@@ -26,72 +23,62 @@ const trade = (id, price = 3.5) => ({
   createdAt: 1767225600000
 })
 
-test('checked-in database is a readable, empty SQLite database', async () => {
-  const bytes = await readFile(new URL('../public/trades.sqlite', import.meta.url))
-  const database = new SQL.Database(bytes)
-  try {
-    assert.deepEqual(readDatabaseTrades(database), [])
-  } finally {
-    database.close()
-  }
+test('checked-in database is a valid, empty JSON database', async () => {
+  const text = await readFile(new URL('../public/trades.json', import.meta.url), 'utf8')
+  const database = parseJsonDatabase(text)
+  assert.deepEqual(database, createEmptyDatabase())
 })
 
-test('writes and reads complete trade rows from SQLite', () => {
-  const database = new SQL.Database()
-  database.run(TRADE_SCHEMA)
-  try {
-    const records = [
-      trade('buy-1'),
-      {
-        ...trade('sell-1', 3.6),
-        side: 'sell',
-        createdAt: 1767225601000
-      }
+test('serializes and parses a database with trades', () => {
+  const database = createEmptyDatabase()
+  addTradeToDatabase(database, trade('buy-1'))
+  const parsed = parseJsonDatabase(serializeJsonDatabase(database))
+  assert.deepEqual(parsed, database)
+})
+
+test('rejects malformed databases', () => {
+  assert.equal(isJsonDatabase({ version: 1, trades: [], deletedTradeIds: [] }), true)
+  assert.equal(isJsonDatabase({ version: 2, trades: [], deletedTradeIds: [] }), false)
+  assert.equal(isJsonDatabase({ version: 1, trades: {}, deletedTradeIds: [] }), false)
+  assert.throws(() => parseJsonDatabase('not json'), /有效的 JSON/)
+})
+
+test('merges trades by id and keeps the imported version of duplicates', () => {
+  const base = createEmptyDatabase()
+  addTradeToDatabase(base, trade('buy-1'))
+  const imported = createEmptyDatabase()
+  addTradeToDatabase(imported, trade('buy-1', 4))
+  addTradeToDatabase(imported, trade('buy-2'))
+
+  const merged = mergeDatabases(base, imported)
+
+  assert.deepEqual(
+    merged.trades.map(({ id, price }) => ({ id, price })),
+    [
+      { id: 'buy-1', price: 4 },
+      { id: 'buy-2', price: 3.5 }
     ]
-    replaceDatabaseTrades(database, records)
-    assert.deepEqual(readDatabaseTrades(database), records)
-  } finally {
-    database.close()
-  }
-})
-
-test('merges imported rows by id and keeps the imported version of duplicates', () => {
-  const database = new SQL.Database()
-  database.run(TRADE_SCHEMA)
-  try {
-    replaceDatabaseTrades(database, [trade('buy-1')])
-    const merged = mergeDatabaseTrades(database, [
-      trade('buy-1', 4),
-      trade('buy-2')
-    ])
-    assert.deepEqual(
-      merged.map(({ id, price }) => ({ id, price })),
-      [
-        { id: 'buy-1', price: 4 },
-        { id: 'buy-2', price: 3.5 }
-      ]
-    )
-  } finally {
-    database.close()
-  }
+  )
 })
 
 test('merges snapshots without restoring trades deleted on either device', () => {
-  const local = new SQL.Database()
-  const remote = new SQL.Database()
-  local.run(TRADE_SCHEMA)
-  remote.run(TRADE_SCHEMA)
-  try {
-    replaceDatabaseTrades(local, [trade('keep'), trade('deleted')])
-    replaceDatabaseTrades(remote, [trade('deleted'), trade('remote-only')])
-    deleteDatabaseTrade(remote, 'deleted')
+  const local = createEmptyDatabase()
+  addTradeToDatabase(local, trade('keep'))
+  addTradeToDatabase(local, trade('deleted'))
+  const remote = createEmptyDatabase()
+  addTradeToDatabase(remote, trade('deleted'))
+  addTradeToDatabase(remote, trade('remote-only'))
+  deleteTradeFromDatabase(remote, 'deleted')
 
-    const merged = mergeDatabaseSnapshots(local, remote)
+  const merged = mergeDatabases(local, remote)
 
-    assert.deepEqual(merged.map(({ id }) => id), ['keep', 'remote-only'])
-    assert.deepEqual(readDeletedTradeIds(local), ['deleted'])
-  } finally {
-    local.close()
-    remote.close()
-  }
+  assert.deepEqual(merged.trades.map(({ id }) => id), ['keep', 'remote-only'])
+  assert.deepEqual(merged.deletedTradeIds, ['deleted'])
+})
+
+test('deleting a trade records a tombstone', () => {
+  const database = createEmptyDatabase()
+  addTradeToDatabase(database, trade('buy-1'))
+  assert.deepEqual(deleteTradeFromDatabase(database, 'buy-1'), [])
+  assert.deepEqual(database.deletedTradeIds, ['buy-1'])
 })

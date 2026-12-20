@@ -1,41 +1,34 @@
 import {
-  exportDatabaseSnapshot,
-  inspectDatabaseSnapshot,
-  mergeRemoteDatabase
-} from './storage'
+  createEmptyDatabase,
+  parseJsonDatabase,
+  serializeJsonDatabase,
+  type JsonDatabase
+} from './database'
+import { getLocalDatabase, mergeRemoteDatabase } from './storage'
 
 const OSS_OBJECT_URL =
-  'https://shoudong1.oss-cn-hangzhou.aliyuncs.com/trades.sqlite'
+  'https://shoudong1.oss-cn-hangzhou.aliyuncs.com/trades.json'
 
-interface RemoteDatabase {
-  bytes: Uint8Array
-}
-
-async function readRemoteDatabase(): Promise<RemoteDatabase> {
+async function readRemoteDatabase(): Promise<JsonDatabase> {
   const response = await fetch(OSS_OBJECT_URL, {
     cache: 'no-store',
     headers: { 'Cache-Control': 'no-cache' }
   })
+  if (response.status === 404) return createEmptyDatabase()
   if (!response.ok) {
-    throw new Error(
-      `无法拉取 OSS 数据库（HTTP ${response.status}）`
-    )
+    throw new Error(`无法拉取 OSS 数据库（HTTP ${response.status}）`)
   }
-  return {
-    bytes: new Uint8Array(await response.arrayBuffer())
-  }
+  return parseJsonDatabase(await response.text())
 }
 
-async function writeRemoteDatabase(bytes: Uint8Array): Promise<void> {
-  const body = new ArrayBuffer(bytes.byteLength)
-  new Uint8Array(body).set(bytes)
+async function writeRemoteDatabase(database: JsonDatabase): Promise<void> {
   const response = await fetch(OSS_OBJECT_URL, {
     method: 'PUT',
     headers: {
-      'Content-Type': 'application/vnd.sqlite3',
+      'Content-Type': 'application/json',
       'Cache-Control': 'no-cache'
     },
-    body,
+    body: serializeJsonDatabase(database),
     cache: 'no-store'
   })
   if (!response.ok) {
@@ -46,28 +39,21 @@ async function writeRemoteDatabase(bytes: Uint8Array): Promise<void> {
   }
 }
 
-function snapshotKey(snapshot: {
-  trades: unknown[]
-  deletedTradeIds: string[]
-}): string {
-  return JSON.stringify({
-    trades: snapshot.trades,
-    deletedTradeIds: [...snapshot.deletedTradeIds].sort()
-  })
-}
-
+/** On page open: merge remote into local, upload if local has newer data. */
 export async function syncDatabaseWithOSS(): Promise<number> {
   const remote = await readRemoteDatabase()
-  const [remoteSnapshot, mergedSnapshot] = await Promise.all([
-    inspectDatabaseSnapshot(remote.bytes),
-    mergeRemoteDatabase(remote.bytes)
-  ])
-
-  if (snapshotKey(remoteSnapshot) === snapshotKey(mergedSnapshot)) {
-    return mergedSnapshot.trades.length
+  await mergeRemoteDatabase(remote)
+  const local = await getLocalDatabase()
+  if (serializeJsonDatabase(remote) !== serializeJsonDatabase(local)) {
+    await writeRemoteDatabase(local)
   }
+  return local.trades.length
+}
 
-  const current = await exportDatabaseSnapshot()
-  await writeRemoteDatabase(current.bytes)
-  return current.trades.length
+/** On save/delete: merge any remote changes first, then upload the result. */
+export async function pushDatabaseToOSS(): Promise<number> {
+  const remote = await readRemoteDatabase()
+  const merged = await mergeRemoteDatabase(remote)
+  await writeRemoteDatabase(merged)
+  return merged.trades.length
 }
