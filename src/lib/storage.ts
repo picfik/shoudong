@@ -2,7 +2,10 @@ import initSqlJs from 'sql.js'
 import type { Database } from 'sql.js'
 import sqlWasmUrl from 'sql.js/dist/sql-wasm.wasm?url'
 import {
+  deleteDatabaseTrade,
   mergeDatabaseTrades,
+  mergeDatabaseSnapshots,
+  readDeletedTradeIds,
   readDatabaseTrades,
   replaceDatabaseTrades,
   TRADE_SCHEMA
@@ -134,6 +137,21 @@ export async function saveTrades(trades: Trade[]): Promise<void> {
   }
 }
 
+export async function deleteTrade(id: string): Promise<Trade[]> {
+  const database = await getDatabase()
+  const previous = database.export()
+  deleteDatabaseTrade(database, id)
+  try {
+    await writeFileStore(database.export())
+  } catch (error) {
+    const SQL = await initSqlJs({ locateFile: () => sqlWasmUrl })
+    database.close()
+    databasePromise = Promise.resolve(new SQL.Database(previous))
+    throw error
+  }
+  return readDatabaseTrades(database)
+}
+
 export async function mergeTrades(trades: Trade[]): Promise<Trade[]> {
   const database = await getDatabase()
   const merged = mergeDatabaseTrades(database, trades)
@@ -153,7 +171,19 @@ export async function importDatabaseFile(file: File): Promise<Trade[]> {
     if (table.length === 0) {
       throw new Error('此 SQLite 文件中没有 ETF 交易记录表')
     }
-    return await mergeTrades(readDatabaseTrades(importedDatabase))
+    importedDatabase.run(TRADE_SCHEMA)
+    const database = await getDatabase()
+    const previous = database.export()
+    try {
+      const merged = mergeDatabaseSnapshots(database, importedDatabase)
+      await writeFileStore(database.export())
+      return merged
+    } catch (error) {
+      const restored = new SQL.Database(previous)
+      database.close()
+      databasePromise = Promise.resolve(restored)
+      throw error
+    }
   } finally {
     importedDatabase?.close()
   }
@@ -161,4 +191,76 @@ export async function importDatabaseFile(file: File): Promise<Trade[]> {
 
 export async function exportDatabaseFile(): Promise<Uint8Array> {
   return (await getDatabase()).export()
+}
+
+export interface DatabaseSnapshot {
+  bytes: Uint8Array
+  trades: Trade[]
+  deletedTradeIds: string[]
+}
+
+export async function exportDatabaseSnapshot(): Promise<DatabaseSnapshot> {
+  const database = await getDatabase()
+  return {
+    bytes: database.export(),
+    trades: readDatabaseTrades(database),
+    deletedTradeIds: readDeletedTradeIds(database)
+  }
+}
+
+export async function mergeRemoteDatabase(
+  bytes: Uint8Array
+): Promise<DatabaseSnapshot> {
+  const SQL = await initSqlJs({ locateFile: () => sqlWasmUrl })
+  const importedDatabase = new SQL.Database(bytes)
+  try {
+    const table = importedDatabase.exec(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'trades'`
+    )
+    if (table.length === 0) {
+      throw new Error('GitHub 上的 SQLite 文件没有 ETF 交易记录表')
+    }
+    importedDatabase.run(TRADE_SCHEMA)
+
+    const database = await getDatabase()
+    const previous = database.export()
+    const merged = mergeDatabaseSnapshots(database, importedDatabase)
+    try {
+      await writeFileStore(database.export())
+    } catch (error) {
+      const restored = new SQL.Database(previous)
+      database.close()
+      databasePromise = Promise.resolve(restored)
+      throw error
+    }
+    return {
+      bytes: database.export(),
+      trades: merged,
+      deletedTradeIds: readDeletedTradeIds(database)
+    }
+  } finally {
+    importedDatabase.close()
+  }
+}
+
+export async function inspectDatabaseSnapshot(
+  bytes: Uint8Array
+): Promise<Omit<DatabaseSnapshot, 'bytes'>> {
+  const SQL = await initSqlJs({ locateFile: () => sqlWasmUrl })
+  const database = new SQL.Database(bytes)
+  try {
+    const table = database.exec(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'trades'`
+    )
+    if (table.length === 0) {
+      throw new Error('GitHub 上的 SQLite 文件没有 ETF 交易记录表')
+    }
+    database.run(TRADE_SCHEMA)
+    return {
+      trades: readDatabaseTrades(database),
+      deletedTradeIds: readDeletedTradeIds(database)
+    }
+  } finally {
+    database.close()
+  }
 }

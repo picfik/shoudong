@@ -3,8 +3,11 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import initSqlJs from 'sql.js'
 import {
+  mergeDatabaseSnapshots,
   mergeDatabaseTrades,
+  readDeletedTradeIds,
   readDatabaseTrades,
+  deleteDatabaseTrade,
   replaceDatabaseTrades,
   TRADE_SCHEMA
 } from '../src/lib/database.ts'
@@ -70,5 +73,25 @@ test('merges imported rows by id and keeps the imported version of duplicates', 
     )
   } finally {
     database.close()
+  }
+})
+
+test('merges snapshots without restoring trades deleted on either device', () => {
+  const local = new SQL.Database()
+  const remote = new SQL.Database()
+  local.run(TRADE_SCHEMA)
+  remote.run(TRADE_SCHEMA)
+  try {
+    replaceDatabaseTrades(local, [trade('keep'), trade('deleted')])
+    replaceDatabaseTrades(remote, [trade('deleted'), trade('remote-only')])
+    deleteDatabaseTrade(remote, 'deleted')
+
+    const merged = mergeDatabaseSnapshots(local, remote)
+
+    assert.deepEqual(merged.map(({ id }) => id), ['keep', 'remote-only'])
+    assert.deepEqual(readDeletedTradeIds(local), ['deleted'])
+  } finally {
+    local.close()
+    remote.close()
   }
 })

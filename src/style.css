@@ -51,6 +51,15 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .sync-status.error { color: #ad6459; }
 .sync-status.error i { background: #c05f51; box-shadow: 0 0 0 3px #c05f511c; }
 .database-error { margin: 0 0 16px; padding: 11px 13px; color: #a64e43; background: #fbefed; border: 1px solid #f2d9d4; border-radius: 7px; font-size: 11px; line-height: 1.6; }
+.sync-panel { margin: 0 0 20px; padding: 17px 19px; background: #fff; border: 1px solid #e9ede9; border-radius: 10px; box-shadow: 0 2px 6px #193a2608; }
+.sync-panel-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.sync-panel-heading h2 { margin: 0; color: #293a32; font-size: 13px; font-weight: 600; }
+.sync-panel-heading p { margin: 5px 0 0; color: #98a19b; font-size: 10px; }
+.sync-panel-heading > span { color: #829087; font-size: 9px; }
+.sync-warning { margin: 13px 0; padding: 10px 12px; color: #8c644b; background: #fbf5ef; border: 1px solid #f1e7dc; border-radius: 7px; font-size: 10px; line-height: 1.7; }
+.sync-form { max-width: 560px; }
+.sync-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.sync-actions .primary-button { height: 36px; font-size: 10px; }
 .install-button { padding: 7px 11px; color: var(--green); background: #edf4ef; border: 1px solid #dfeae1; border-radius: 7px; font-size: 11px; font-weight: 600; }
 .mobile-brand { display: none; }
 .content { width: min(1120px, 100%); margin: 0 auto; padding: 39px 45px 30px; }
@@ -209,6 +218,9 @@ textarea { display: block; width: 100%; min-height: 78px; resize: vertical; padd
   .nav-item svg { width: 17px; height: 17px; }
   .main-area { margin-left: 0; padding-bottom: 66px; }
   .topbar { height: 56px; padding: 0 18px; }
+  .topbar-actions { gap: 7px; }
+  .topbar-actions .sync-status { font-size: 8px; }
+  .topbar-actions .install-button { padding: 6px 7px; font-size: 9px; white-space: nowrap; }
   .mobile-brand { display: flex; align-items: center; gap: 8px; color: #263b30; font-size: 12px; }
   .mobile-brand .brand-mark { width: 29px; height: 29px; border-radius: 9px; }
   .mobile-brand .brand-mark svg { width: 16px; height: 16px; }
@@ -239,6 +251,8 @@ textarea { display: block; width: 100%; min-height: 78px; resize: vertical; padd
   .data-table th, .data-table td { padding-right: 11px; padding-left: 11px; }
   .history-table { min-width: 750px; }
   .page-footer { flex-direction: column; gap: 5px; padding-top: 13px; font-size: 8px; }
+  .sync-panel { padding: 14px; }
+  .sync-actions { flex-wrap: wrap; }
   .entry-layout { display: flex; max-width: 560px; flex-direction: column; gap: 18px; margin-top: 0; }
   .entry-intro { padding-top: 0; }
   .entry-intro h1 { margin: 9px 0 5px; font-size: 22px; }
