@@ -27,6 +27,13 @@ function money(value: number): string {
   }).format(value)
 }
 
+function price(value: number): string {
+  return new Intl.NumberFormat('zh-CN', {
+    minimumFractionDigits: 3,
+    maximumFractionDigits: 3
+  }).format(value)
+}
+
 function percent(value: number): string {
   return `${(value * 100).toFixed(2)}%`
 }
@@ -415,7 +422,7 @@ function Overview({
                     <td className="date-cell">{trade.date}</td>
                     <td><span className={`side-badge ${trade.side}`}>{trade.side === 'buy' ? '买入' : '卖出'}</span></td>
                     <td><div className="compact-fund"><strong>{trade.name}</strong><small>{trade.code}</small></div></td>
-                    <td>¥{money(trade.price)}</td><td>{trade.quantity.toLocaleString()} 份</td>
+                    <td>¥{price(trade.price)}</td><td>{trade.quantity.toLocaleString()} 份</td>
                     <td className="note-cell" title={trade.note || '—'}>{trade.note || <span className="muted">—</span>}</td>
                     <td><button className="icon-button" aria-label={`删除 ${trade.code} ${trade.side === 'buy' ? '买入' : '卖出'}记录`} title="删除记录" onClick={() => onDelete(trade)}><Icon name="trash" size={15} /></button></td>
                   </tr>
@@ -620,7 +627,7 @@ function EntryPage({
             </div>
             <div className="field-group">
               <label className="field-label" htmlFor="trade-price">成交价 <span className="field-unit">元 / 份</span></label>
-              <div className="number-input-wrap"><span>¥</span><input id="trade-price" type="number" min="0.0001" step="0.0001" inputMode="decimal" placeholder="0.0000" value={priceInput} onChange={(event) => setPriceInput(event.target.value)} required /></div>
+              <div className="number-input-wrap"><span>¥</span><input id="trade-price" type="number" min="0.001" step="0.001" inputMode="decimal" placeholder="0.000" value={priceInput} onChange={(event) => setPriceInput(event.target.value)} required /></div>
             </div>
           </div>
 
