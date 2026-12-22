@@ -13,12 +13,14 @@
   },
   "dependencies": {
     "react": "latest",
-    "react-dom": "latest"
+    "react-dom": "latest",
+    "sql.js": "^1.17.0"
   },
   "devDependencies": {
     "@types/node": "latest",
     "@types/react": "latest",
     "@types/react-dom": "latest",
+    "@types/sql.js": "^1.16.1",
     "@vitejs/plugin-react": "latest",
     "typescript": "latest",
     "vite": "latest"

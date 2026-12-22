@@ -1,70 +1,51 @@
 import { isTradeList, type Trade } from './portfolio.ts'
 
-export interface JsonDatabase {
+export interface LedgerDatabase {
   version: 1
   trades: Trade[]
   deletedTradeIds: string[]
 }
 
-export function createEmptyDatabase(): JsonDatabase {
+export function createEmptyDatabase(): LedgerDatabase {
   return { version: 1, trades: [], deletedTradeIds: [] }
 }
 
-function isStringList(value: unknown): value is string[] {
-  return (
-    Array.isArray(value) &&
-    value.every((item) => typeof item === 'string')
-  )
-}
-
-export function isJsonDatabase(value: unknown): value is JsonDatabase {
+export function isLedgerDatabase(value: unknown): value is LedgerDatabase {
   if (typeof value !== 'object' || value === null) return false
   const record = value as Record<string, unknown>
   return (
     record.version === 1 &&
     isTradeList(record.trades) &&
-    isStringList(record.deletedTradeIds)
+    Array.isArray(record.deletedTradeIds) &&
+    record.deletedTradeIds.every((id) => typeof id === 'string')
   )
 }
 
-export function parseJsonDatabase(text: string): JsonDatabase {
+export function parseLegacyJsonDatabase(text: string): LedgerDatabase {
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
   } catch {
-    throw new Error('数据库文件不是有效的 JSON')
+    throw new Error('备份文件不是有效的 JSON')
   }
-  if (!isJsonDatabase(parsed)) {
-    throw new Error('数据库文件格式不正确')
+
+  if (isTradeList(parsed)) {
+    return { version: 1, trades: sortTrades(parsed), deletedTradeIds: [] }
+  }
+  if (!isLedgerDatabase(parsed)) {
+    throw new Error('备份文件格式不正确，未导入任何记录')
   }
   return {
     version: 1,
     trades: sortTrades(parsed.trades),
-    deletedTradeIds: [...parsed.deletedTradeIds].sort()
+    deletedTradeIds: [...new Set(parsed.deletedTradeIds)].sort()
   }
 }
 
-export function serializeJsonDatabase(database: JsonDatabase): string {
-  return JSON.stringify(database, null, 2)
-}
-
-function sortTrades(trades: Trade[]): Trade[] {
-  return [...trades].sort(
-    (first, second) =>
-      first.date.localeCompare(second.date) ||
-      first.createdAt - second.createdAt ||
-      first.id.localeCompare(second.id)
-  )
-}
-
-/**
- * Merges two databases by trade id. The imported version wins on duplicates.
- * Deleted ids are unioned so a deletion on one device is not revived by another.
- */
 export function mergeDatabases(
-  base: JsonDatabase,
-  imported: JsonDatabase
-): JsonDatabase {
+  base: LedgerDatabase,
+  imported: LedgerDatabase
+): LedgerDatabase {
   const deletedIds = new Set([...base.deletedTradeIds, ...imported.deletedTradeIds])
   const merged = new Map<string, Trade>()
   for (const trade of base.trades) merged.set(trade.id, trade)
@@ -79,14 +60,17 @@ export function mergeDatabases(
   }
 }
 
-export function addTradeToDatabase(database: JsonDatabase, trade: Trade): Trade[] {
+export function addTradeToDatabase(
+  database: LedgerDatabase,
+  trade: Trade
+): Trade[] {
   const trades = sortTrades([...database.trades, trade])
   database.trades = trades
   return trades
 }
 
 export function deleteTradeFromDatabase(
-  database: JsonDatabase,
+  database: LedgerDatabase,
   id: string
 ): Trade[] {
   database.trades = database.trades.filter((trade) => trade.id !== id)
@@ -94,4 +78,13 @@ export function deleteTradeFromDatabase(
     database.deletedTradeIds = [...database.deletedTradeIds, id].sort()
   }
   return database.trades
+}
+
+export function sortTrades(trades: Trade[]): Trade[] {
+  return [...trades].sort(
+    (first, second) =>
+      first.date.localeCompare(second.date) ||
+      first.createdAt - second.createdAt ||
+      first.id.localeCompare(second.id)
+  )
 }

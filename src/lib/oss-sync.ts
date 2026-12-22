@@ -1,59 +1,91 @@
 import {
   createEmptyDatabase,
-  parseJsonDatabase,
-  serializeJsonDatabase,
-  type JsonDatabase
+  parseLegacyJsonDatabase,
+  type LedgerDatabase
 } from './database'
-import { getLocalDatabase, mergeRemoteDatabase } from './storage'
+import { mergeRemoteDatabase } from './storage'
+import { createSqliteFile, parseSqliteFile } from './sqlite-database'
 
 const OSS_OBJECT_URL =
+  'https://shoudong1.oss-cn-hangzhou.aliyuncs.com/trades.sqlite'
+const LEGACY_OSS_OBJECT_URL =
   'https://shoudong1.oss-cn-hangzhou.aliyuncs.com/trades.json'
 
-async function readRemoteDatabase(): Promise<JsonDatabase> {
-  const response = await fetch(OSS_OBJECT_URL, {
+type RemoteDatabase = {
+  database: LedgerDatabase
+  isSqlite: boolean
+}
+
+async function fetchObject(url: string): Promise<Response> {
+  return fetch(url, {
     cache: 'no-store',
     headers: { 'Cache-Control': 'no-cache' }
   })
-  if (response.status === 404) return createEmptyDatabase()
-  if (!response.ok) {
-    throw new Error(`无法拉取 OSS 数据库（HTTP ${response.status}）`)
-  }
-  return parseJsonDatabase(await response.text())
 }
 
-async function writeRemoteDatabase(database: JsonDatabase): Promise<void> {
+async function readRemoteDatabase(): Promise<RemoteDatabase> {
+  const response = await fetchObject(OSS_OBJECT_URL)
+  if (response.status === 404) {
+    const legacyResponse = await fetchObject(LEGACY_OSS_OBJECT_URL)
+    if (legacyResponse.status === 404) {
+      return { database: createEmptyDatabase(), isSqlite: false }
+    }
+    if (!legacyResponse.ok) {
+      throw new Error(
+        `无法迁移 OSS 旧数据库（HTTP ${legacyResponse.status}）`
+      )
+    }
+    return {
+      database: parseLegacyJsonDatabase(await legacyResponse.text()),
+      isSqlite: false
+    }
+  }
+  if (!response.ok) {
+    throw new Error(`无法拉取 OSS SQLite 数据库（HTTP ${response.status}）`)
+  }
+  return {
+    database: await parseSqliteFile(new Uint8Array(await response.arrayBuffer())),
+    isSqlite: true
+  }
+}
+
+async function writeRemoteDatabase(database: LedgerDatabase): Promise<void> {
+  const bytes = await createSqliteFile(database)
   const response = await fetch(OSS_OBJECT_URL, {
     method: 'PUT',
     headers: {
-      'Content-Type': 'application/json',
+      'Content-Type': 'application/vnd.sqlite3',
       'Cache-Control': 'no-cache'
     },
-    body: serializeJsonDatabase(database),
+    body: bytes.buffer as ArrayBuffer,
     cache: 'no-store'
   })
   if (!response.ok) {
     const detail = await response.text()
     throw new Error(
-      `无法上传 OSS 数据库（HTTP ${response.status}）${detail ? `：${detail}` : ''}`
+      `无法上传 OSS SQLite 数据库（HTTP ${response.status}）${detail ? `：${detail}` : ''}`
     )
   }
 }
 
-/** On page open: merge remote into local, upload if local has newer data. */
-export async function syncDatabaseWithOSS(): Promise<number> {
-  const remote = await readRemoteDatabase()
-  await mergeRemoteDatabase(remote)
-  const local = await getLocalDatabase()
-  if (serializeJsonDatabase(remote) !== serializeJsonDatabase(local)) {
-    await writeRemoteDatabase(local)
-  }
-  return local.trades.length
+function databasesMatch(first: LedgerDatabase, second: LedgerDatabase): boolean {
+  return JSON.stringify(first) === JSON.stringify(second)
 }
 
-/** On save/delete: merge any remote changes first, then upload the result. */
+/** Polls OSS, merges changes into the local SQLite file, and migrates legacy JSON. */
+export async function syncDatabaseWithOSS(): Promise<number> {
+  const remote = await readRemoteDatabase()
+  const merged = await mergeRemoteDatabase(remote.database)
+  if (!remote.isSqlite || !databasesMatch(remote.database, merged)) {
+    await writeRemoteDatabase(merged)
+  }
+  return merged.trades.length
+}
+
+/** Merges the latest OSS snapshot with local changes, then uploads the result. */
 export async function pushDatabaseToOSS(): Promise<number> {
   const remote = await readRemoteDatabase()
-  const merged = await mergeRemoteDatabase(remote)
+  const merged = await mergeRemoteDatabase(remote.database)
   await writeRemoteDatabase(merged)
   return merged.trades.length
 }

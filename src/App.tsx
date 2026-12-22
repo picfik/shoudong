@@ -191,6 +191,17 @@ function App() {
   useEffect(() => {
     if (storageState !== 'ready') return
     void runOSSSync('pull')
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void runOSSSync('pull')
+    }, 5000)
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void runOSSSync('pull')
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => {
+      window.clearInterval(interval)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
   }, [runOSSSync, storageState])
 
   async function addTrade(trade: Trade) {
@@ -208,17 +219,17 @@ function App() {
 
   async function exportData() {
     try {
-      const text = await exportDatabaseFile()
-      const blob = new Blob([text], { type: 'application/json' })
+      const bytes = await exportDatabaseFile()
+      const blob = new Blob([bytes.slice().buffer], { type: 'application/vnd.sqlite3' })
       const url = URL.createObjectURL(blob)
       const anchor = document.createElement('a')
       anchor.href = url
-      anchor.download = `shoudong-trades-${today()}.json`
+      anchor.download = `shoudong-trades-${today()}.sqlite`
       anchor.click()
       URL.revokeObjectURL(url)
-      showNotice('JSON 数据文件已导出')
+      showNotice('SQLite 数据库文件已导出')
     } catch (error) {
-      showNotice(error instanceof Error ? error.message : '导出 JSON 数据失败')
+      showNotice(error instanceof Error ? error.message : '导出 SQLite 数据库失败')
     }
   }
 
@@ -298,12 +309,13 @@ function App() {
           {syncPanelOpen && (
             <section className="sync-panel" aria-label="OSS 同步设置">
               <div className="sync-panel-heading">
-                <div><h2>跨设备同步</h2><p>同步至 shoudong1 OSS 的 trades.json</p></div>
+                <div><h2>跨设备同步</h2><p>同步至 shoudong1 OSS 的 trades.sqlite</p></div>
                 {lastCloudSync && <span>上次同步 {lastCloudSync}</span>}
               </div>
               <p className="sync-warning">
-                数据库公开存储在阿里云 OSS；保存或删除后立即上传，打开页面时拉取最新版本。
-                此应用没有后端代理，必须先在 OSS Bucket 中配置公开读取、公开上传、和浏览器跨域权限。
+                SQLite 数据库公开存储在阿里云 OSS；保存或删除后立即上传，并在页面前台时每 5 秒拉取更新。
+                此应用没有后端代理，必须先在 OSS Bucket 中配置公开读取、公开上传和浏览器跨域权限。
+                并发编辑可能互相覆盖，请定期导出 SQLite 备份。
               </p>
               {cloudError && <div className="database-error" role="alert">{cloudError}</div>}
               <div className="sync-actions">
@@ -337,7 +349,7 @@ function App() {
             />
           )}
         </div>
-        <input ref={importRef} className="visually-hidden" type="file" accept="application/json,.json" onChange={(event) => void importData(event.target.files?.[0])} />
+        <input ref={importRef} className="visually-hidden" type="file" accept=".sqlite,.db,.json,application/vnd.sqlite3,application/json" onChange={(event) => void importData(event.target.files?.[0])} />
       </main>
       {notice && <div className="toast" role="status">{notice}</div>}
     </div>
@@ -416,7 +428,7 @@ function Overview({
           <div><h2>最近交易</h2><p>记录保存在此设备并同步至阿里云 OSS</p></div>
           <div className="history-actions">
             <button className="quiet-button" onClick={onImport} disabled={!storageReady}><Icon name="upload" size={15} />导入备份</button>
-            <button className="quiet-button" onClick={onExport} disabled={!storageReady}><Icon name="download" size={15} />导出 JSON</button>
+            <button className="quiet-button" onClick={onExport} disabled={!storageReady}><Icon name="download" size={15} />导出 SQLite</button>
             <button className="text-button" onClick={() => onNewTrade('sell')}>录入卖出<Icon name="arrow" size={15} /></button>
           </div>
         </div>

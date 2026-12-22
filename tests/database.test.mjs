@@ -1,15 +1,21 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import initSqlJs from 'sql.js'
 import test from 'node:test'
 import {
   addTradeToDatabase,
   createEmptyDatabase,
   deleteTradeFromDatabase,
-  isJsonDatabase,
+  isLedgerDatabase,
   mergeDatabases,
-  parseJsonDatabase,
-  serializeJsonDatabase
+  parseLegacyJsonDatabase
 } from '../src/lib/database.ts'
+
+const wasmPath = fileURLToPath(
+  new URL('../node_modules/sql.js/dist/sql-wasm.wasm', import.meta.url)
+)
+const SQL = await initSqlJs({ locateFile: () => wasmPath })
 
 const trade = (id, price = 3.5) => ({
   id,
@@ -23,24 +29,31 @@ const trade = (id, price = 3.5) => ({
   createdAt: 1767225600000
 })
 
-test('checked-in database is a valid, empty JSON database', async () => {
-  const text = await readFile(new URL('../public/trades.json', import.meta.url), 'utf8')
-  const database = parseJsonDatabase(text)
-  assert.deepEqual(database, createEmptyDatabase())
+test('checked-in database is a valid, empty SQLite database', async () => {
+  const bytes = await readFile(new URL('../public/trades.sqlite', import.meta.url))
+  assert.equal(bytes.subarray(0, 16).toString(), 'SQLite format 3\u0000')
+
+  const sqlite = new SQL.Database(new Uint8Array(bytes))
+  try {
+    assert.equal(sqlite.exec('PRAGMA user_version')[0].values[0][0], 1)
+    assert.deepEqual(sqlite.exec('SELECT * FROM trades')[0]?.values ?? [], [])
+    assert.deepEqual(
+      sqlite.exec('SELECT * FROM deleted_trade_ids')[0]?.values ?? [],
+      []
+    )
+  } finally {
+    sqlite.close()
+  }
 })
 
-test('serializes and parses a database with trades', () => {
-  const database = createEmptyDatabase()
-  addTradeToDatabase(database, trade('buy-1'))
-  const parsed = parseJsonDatabase(serializeJsonDatabase(database))
-  assert.deepEqual(parsed, database)
-})
-
-test('rejects malformed databases', () => {
-  assert.equal(isJsonDatabase({ version: 1, trades: [], deletedTradeIds: [] }), true)
-  assert.equal(isJsonDatabase({ version: 2, trades: [], deletedTradeIds: [] }), false)
-  assert.equal(isJsonDatabase({ version: 1, trades: {}, deletedTradeIds: [] }), false)
-  assert.throws(() => parseJsonDatabase('not json'), /有效的 JSON/)
+test('validates ledger snapshots and imports legacy JSON for migration', () => {
+  assert.equal(isLedgerDatabase(createEmptyDatabase()), true)
+  assert.equal(isLedgerDatabase({ version: 2, trades: [], deletedTradeIds: [] }), false)
+  assert.deepEqual(parseLegacyJsonDatabase(JSON.stringify([trade('buy-1')])), {
+    ...createEmptyDatabase(),
+    trades: [trade('buy-1')]
+  })
+  assert.throws(() => parseLegacyJsonDatabase('not json'), /有效的 JSON/)
 })
 
 test('merges trades by id and keeps the imported version of duplicates', () => {
