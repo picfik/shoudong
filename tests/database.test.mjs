@@ -5,6 +5,7 @@ import initSqlJs from 'sql.js'
 import test from 'node:test'
 import {
   addTradeToDatabase,
+  addPricesToDatabase,
   createEmptyDatabase,
   deleteTradeFromDatabase,
   isLedgerDatabase,
@@ -19,24 +20,34 @@ const SQL = await initSqlJs({ locateFile: () => wasmPath })
 
 const trade = (id, price = 3.5) => ({
   id,
+  datasetId: 'manual',
+  strategy: '',
   code: '510300',
   name: '沪深300ETF',
   side: 'buy',
   date: '2026-01-01',
   price,
   quantity: 100,
-  note: '',
+  position: 100,
+  costBasis: price,
+  profit: 0,
+  returnRate: 0,
   createdAt: 1767225600000
 })
 
-test('checked-in database is a valid, empty SQLite database', async () => {
+test('checked-in database uses the current dataset and market-price schema', async () => {
   const bytes = await readFile(new URL('../public/trades.sqlite', import.meta.url))
   assert.equal(bytes.subarray(0, 16).toString(), 'SQLite format 3\u0000')
 
   const sqlite = new SQL.Database(new Uint8Array(bytes))
   try {
-    assert.equal(sqlite.exec('PRAGMA user_version')[0].values[0][0], 1)
+    assert.equal(sqlite.exec('PRAGMA user_version')[0].values[0][0], 2)
+    assert.deepEqual(
+      sqlite.exec('SELECT id, name, kind FROM datasets')[0].values,
+      [['manual', '手动录入', 'manual']]
+    )
     assert.deepEqual(sqlite.exec('SELECT * FROM trades')[0]?.values ?? [], [])
+    assert.deepEqual(sqlite.exec('SELECT * FROM daily_prices')[0]?.values ?? [], [])
     assert.deepEqual(
       sqlite.exec('SELECT * FROM deleted_trade_ids')[0]?.values ?? [],
       []
@@ -48,12 +59,33 @@ test('checked-in database is a valid, empty SQLite database', async () => {
 
 test('validates ledger snapshots and imports legacy JSON for migration', () => {
   assert.equal(isLedgerDatabase(createEmptyDatabase()), true)
-  assert.equal(isLedgerDatabase({ version: 2, trades: [], deletedTradeIds: [] }), false)
+  assert.equal(isLedgerDatabase({ version: 1, trades: [], deletedTradeIds: [] }), false)
   assert.deepEqual(parseLegacyJsonDatabase(JSON.stringify([trade('buy-1')])), {
     ...createEmptyDatabase(),
     trades: [trade('buy-1')]
   })
   assert.throws(() => parseLegacyJsonDatabase('not json'), /有效的 JSON/)
+})
+
+test('migrates legacy version-one snapshots and maps notes to strategies', () => {
+  const legacyTrade = { ...trade('legacy-buy'), note: '趋势策略' }
+  delete legacyTrade.datasetId
+  delete legacyTrade.strategy
+  delete legacyTrade.position
+  delete legacyTrade.costBasis
+  delete legacyTrade.profit
+  delete legacyTrade.returnRate
+
+  const migrated = parseLegacyJsonDatabase(JSON.stringify({
+    version: 1,
+    trades: [legacyTrade],
+    deletedTradeIds: []
+  }))
+
+  assert.equal(migrated.version, 2)
+  assert.equal(migrated.trades[0].datasetId, 'manual')
+  assert.equal(migrated.trades[0].strategy, '趋势策略')
+  assert.equal(migrated.trades[0].position, 100)
 })
 
 test('merges trades by id and keeps the imported version of duplicates', () => {
@@ -94,4 +126,30 @@ test('deleting a trade records a tombstone', () => {
   addTradeToDatabase(database, trade('buy-1'))
   assert.deepEqual(deleteTradeFromDatabase(database, 'buy-1'), [])
   assert.deepEqual(database.deletedTradeIds, ['buy-1'])
+})
+
+test('merges datasets and keeps the freshest daily price per ETF date', () => {
+  const local = createEmptyDatabase()
+  const csvDataset = {
+    id: 'csv-file-1',
+    name: '1.csv',
+    kind: 'csv',
+    createdAt: 1767225600000
+  }
+  local.datasets.push(csvDataset)
+  addPricesToDatabase(local, [
+    { code: '510300', date: '2026-01-01', close: 4.1, fetchedAt: 10 }
+  ])
+  const remote = createEmptyDatabase()
+  remote.datasets.push(csvDataset)
+  addPricesToDatabase(remote, [
+    { code: '510300', date: '2026-01-01', close: 4.2, fetchedAt: 20 }
+  ])
+
+  const merged = mergeDatabases(local, remote)
+
+  assert.deepEqual(merged.datasets.map(({ id }) => id), ['manual', 'csv-file-1'])
+  assert.deepEqual(merged.prices, [
+    { code: '510300', date: '2026-01-01', close: 4.2, fetchedAt: 20 }
+  ])
 })

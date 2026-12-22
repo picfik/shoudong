@@ -3,16 +3,28 @@ import type { FormEvent, ReactNode } from 'react'
 import { lookupEtf } from './lib/etf'
 import {
   calculatePortfolio,
+  calculateTradeDetails,
   type Trade,
   type TradeSide
 } from './lib/portfolio'
 import {
   exportDatabaseFile,
+  importCsvDataset,
   importDatabaseFile,
-  loadTrades,
-  saveTrades,
+  loadDatabase,
+  addTrade as storeTrade,
+  saveDailyPrices,
   deleteTrade as removeTrade
 } from './lib/storage'
+import {
+  MANUAL_DATASET_ID,
+  type DailyPrice,
+  type LedgerDatabase,
+  type TradeDataset
+} from './lib/database'
+import { parseTradeCsv } from './lib/csv-import'
+import { fetchHistoricalPrices } from './lib/market-data'
+import PriceChart from './components/PriceChart'
 import { pushDatabaseToOSS, syncDatabaseWithOSS } from './lib/oss-sync'
 
 const BUY_BUDGET = 10_000
@@ -27,10 +39,10 @@ function money(value: number): string {
   }).format(value)
 }
 
-function price(value: number): string {
+function priceFormat(value: number): string {
   return new Intl.NumberFormat('zh-CN', {
-    minimumFractionDigits: 3,
-    maximumFractionDigits: 3
+    minimumFractionDigits: 4,
+    maximumFractionDigits: 4
   }).format(value)
 }
 
@@ -77,11 +89,20 @@ function Icon({
 
 function App() {
   const [trades, setTrades] = useState<Trade[]>([])
+  const [datasets, setDatasets] = useState<TradeDataset[]>([
+    { id: MANUAL_DATASET_ID, name: '手动录入', kind: 'manual', createdAt: 0 }
+  ])
+  const [dailyPrices, setDailyPrices] = useState<DailyPrice[]>([])
   const [storageState, setStorageState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [storageError, setStorageError] = useState('')
   const [page, setPage] = useState<Page>('overview')
+  const [selectedDatasetId, setSelectedDatasetId] = useState(MANUAL_DATASET_ID)
+  const [selectedCode, setSelectedCode] = useState('')
   const [side, setSide] = useState<TradeSide>('buy')
   const [notice, setNotice] = useState('')
+  const [chartStatus, setChartStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
+  const [chartError, setChartError] = useState('')
+  const [chartRetry, setChartRetry] = useState(0)
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null)
   const [syncPanelOpen, setSyncPanelOpen] = useState(false)
   const [cloudStatus, setCloudStatus] = useState<CloudStatus>('disabled')
@@ -95,25 +116,72 @@ function App() {
     Promise.resolve()
   )
   const importRef = useRef<HTMLInputElement>(null)
-  const portfolio = useMemo(() => calculatePortfolio(trades), [trades])
+  const csvImportRef = useRef<HTMLInputElement>(null)
+  const datasetTrades = useMemo(
+    () => trades.filter((trade) => trade.datasetId === selectedDatasetId),
+    [trades, selectedDatasetId]
+  )
+  const codes = useMemo(
+    () => [...new Set(datasetTrades.map((trade) => trade.code))].sort(),
+    [datasetTrades]
+  )
+  const activeCode = codes.includes(selectedCode) ? selectedCode : codes[0] ?? ''
+  const activeTrades = useMemo(
+    () => datasetTrades.filter((trade) => trade.code === activeCode),
+    [datasetTrades, activeCode]
+  )
+  const activeDatasetKind = datasets.find(
+    (dataset) => dataset.id === selectedDatasetId
+  )?.kind
+  const portfolio = useMemo(
+    () => calculatePortfolio(datasetTrades, activeDatasetKind === 'csv'),
+    [datasetTrades, activeDatasetKind]
+  )
+  const manualTrades = useMemo(
+    () => trades.filter((trade) => trade.datasetId === MANUAL_DATASET_ID),
+    [trades]
+  )
+  const manualPortfolio = useMemo(() => calculatePortfolio(manualTrades), [manualTrades])
+  const activePrices = useMemo(
+    () => dailyPrices.filter((point) => point.code === activeCode),
+    [dailyPrices, activeCode]
+  )
+  const chartStartDate = activeTrades.reduce(
+    (start, trade) => (trade.date < start ? trade.date : start),
+    today()
+  )
+  const activeFetchedAt = activePrices.reduce(
+    (latest, point) => Math.max(latest, point.fetchedAt),
+    0
+  )
+  const activeCachedStart = activePrices.reduce(
+    (start, point) => (point.date < start ? point.date : start),
+    '9999-12-31'
+  )
   const knownNames = useMemo(
     () => new Map(trades.map((trade) => [trade.code, trade.name])),
     [trades]
   )
   const recentCode = useMemo(
-    () => trades.reduce<Trade | undefined>(
+    () => manualTrades.reduce<Trade | undefined>(
       (latest, trade) => !latest || trade.createdAt > latest.createdAt ? trade : latest,
       undefined
     )?.code ?? '',
-    [trades]
+    [manualTrades]
   )
+
+  function applyDatabase(database: LedgerDatabase) {
+    setTrades(database.trades)
+    setDatasets(database.datasets)
+    setDailyPrices(database.prices)
+  }
 
   useEffect(() => {
     let active = true
-    void loadTrades()
-      .then((savedTrades) => {
+    void loadDatabase()
+      .then((database) => {
         if (!active) return
-        setTrades(savedTrades)
+        applyDatabase(database)
         setStorageState('ready')
       })
       .catch((error: unknown) => {
@@ -154,7 +222,7 @@ function App() {
     try {
       if (mode === 'push') await pushDatabaseToOSS()
       else await syncDatabaseWithOSS()
-      setTrades(await loadTrades())
+      applyDatabase(await loadDatabase())
       setCloudStatus('synced')
       setLastCloudSync(new Date().toLocaleTimeString('zh-CN'))
       if (notify) showNotice('数据库已同步到 OSS')
@@ -163,7 +231,7 @@ function App() {
       setCloudStatus('error')
       setCloudError(message)
       try {
-        setTrades(await loadTrades())
+        applyDatabase(await loadDatabase())
       } catch (loadError) {
         const storageMessage = loadError instanceof Error
           ? loadError.message
@@ -190,6 +258,76 @@ function App() {
 
   useEffect(() => {
     if (storageState !== 'ready') return
+    if (!activeCode || activeTrades.length === 0) {
+      setChartStatus('idle')
+      setChartError('')
+      return
+    }
+
+    const cacheIsFresh =
+      activePrices.length > 0 &&
+      activeCachedStart <= chartStartDate &&
+      Date.now() - activeFetchedAt < 6 * 60 * 60 * 1000
+    if (cacheIsFresh) {
+      setChartStatus('ready')
+      setChartError('')
+      return
+    }
+
+    const controller = new AbortController()
+    setChartStatus('loading')
+    setChartError('')
+    void fetchHistoricalPrices(
+      activeCode,
+      chartStartDate,
+      today(),
+      controller.signal
+    )
+      .then(async (points) => {
+        const fetchedAt = Date.now()
+        const fetchedPrices = points.map((point) => ({ ...point, fetchedAt }))
+        setDailyPrices((current) => {
+          const merged = new Map(
+            current.map((point) => [`${point.code}:${point.date}`, point])
+          )
+          for (const point of fetchedPrices) {
+            merged.set(`${point.code}:${point.date}`, point)
+          }
+          return [...merged.values()].sort(
+            (first, second) =>
+              first.code.localeCompare(second.code) ||
+              first.date.localeCompare(second.date)
+          )
+        })
+        setChartStatus('ready')
+        try {
+          applyDatabase(await saveDailyPrices(fetchedPrices))
+          void runOSSSync('push')
+        } catch (error) {
+          const message = error instanceof Error ? error.message : '本地缓存失败'
+          setChartError(`行情已加载，但未能保存到 SQLite：${message}`)
+        }
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return
+        setChartStatus('error')
+        setChartError(error instanceof Error ? error.message : '无法加载日线行情')
+      })
+    return () => controller.abort()
+  }, [
+    activeCode,
+    activeTrades.length,
+    activePrices.length,
+    activeFetchedAt,
+    activeCachedStart,
+    chartStartDate,
+    chartRetry,
+    runOSSSync,
+    storageState
+  ])
+
+  useEffect(() => {
+    if (storageState !== 'ready') return
     void runOSSSync('pull')
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') void runOSSSync('pull')
@@ -205,10 +343,13 @@ function App() {
   }, [runOSSSync, storageState])
 
   async function addTrade(trade: Trade) {
-    const updated = [...trades, trade]
     try {
-      await saveTrades(updated)
-      setTrades(updated)
+      const calculated = calculateTradeDetails([...manualTrades, trade])
+      const savedTrade = calculated.find((item) => item.id === trade.id)
+      if (!savedTrade) throw new Error('无法计算交易记录，未保存')
+      applyDatabase(await storeTrade(savedTrade))
+      setSelectedDatasetId(MANUAL_DATASET_ID)
+      setSelectedCode(trade.code)
       setPage('overview')
       showNotice(`${trade.side === 'buy' ? '买入' : '卖出'}记录已保存`)
       await runOSSSync('push', true)
@@ -236,9 +377,9 @@ function App() {
   async function importData(file: File | undefined) {
     if (!file) return
     try {
-      const importedTrades = await importDatabaseFile(file)
-      setTrades(importedTrades)
-      showNotice(`已导入 ${importedTrades.length} 条记录（重复记录自动合并）`)
+      const database = await importDatabaseFile(file)
+      applyDatabase(database)
+      showNotice(`已导入 ${database.trades.length} 条记录（重复记录自动合并）`)
       await runOSSSync('push', true)
     } catch (error) {
       showNotice(error instanceof Error ? error.message : '无法读取备份文件')
@@ -247,11 +388,28 @@ function App() {
     }
   }
 
+  async function importCsv(file: File | undefined) {
+    if (!file) return
+    try {
+      const parsed = parseTradeCsv(await file.text(), file.name)
+      const database = await importCsvDataset(parsed.dataset, parsed.trades)
+      applyDatabase(database)
+      setSelectedDatasetId(parsed.dataset.id)
+      setSelectedCode(parsed.trades[0]?.code ?? '')
+      showNotice(`已将 ${parsed.trades.length} 条交易导入「${parsed.dataset.name}」`)
+      await runOSSSync('push', true)
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : 'CSV 导入失败')
+    } finally {
+      if (csvImportRef.current) csvImportRef.current.value = ''
+    }
+  }
+
   async function deleteTrade(trade: Trade) {
     const label = `${trade.date} ${trade.code} ${trade.side === 'buy' ? '买入' : '卖出'}`
     if (!window.confirm(`删除这条${label}记录？统计数据会随之重新计算。`)) return
     try {
-      setTrades(await removeTrade(trade.id))
+      applyDatabase(await removeTrade(trade.id))
       showNotice('记录已删除')
       await runOSSSync('push', true)
     } catch (error) {
@@ -326,22 +484,39 @@ function App() {
           {page === 'overview' ? (
             <Overview
               portfolio={portfolio}
-              trades={trades}
+              trades={datasetTrades}
+              datasets={datasets}
+              selectedDatasetId={selectedDatasetId}
+              selectedCode={activeCode}
+              codes={codes}
+              chartTrades={activeTrades}
+              prices={activePrices}
+              chartStatus={chartStatus}
+              chartError={chartError}
+              onRetryChart={() => setChartRetry((retry) => retry + 1)}
+              onDatasetChange={(id) => {
+                setSelectedDatasetId(id)
+                setSelectedCode('')
+              }}
+              onCodeChange={setSelectedCode}
               onNewTrade={(nextSide = 'buy') => {
                 if (storageState !== 'ready') return
+                setSelectedDatasetId(MANUAL_DATASET_ID)
                 setSide(nextSide)
                 setPage('entry')
               }}
               onDelete={deleteTrade}
               onExport={exportData}
               onImport={() => importRef.current?.click()}
+              onImportCsv={() => csvImportRef.current?.click()}
               storageReady={storageState === 'ready'}
             />
           ) : (
             <EntryPage
               side={side}
               setSide={setSide}
-              positions={portfolio.positions}
+              trades={manualTrades}
+              positions={manualPortfolio.positions}
               knownNames={knownNames}
               initialCode={recentCode}
               onSave={addTrade}
@@ -350,6 +525,7 @@ function App() {
           )}
         </div>
         <input ref={importRef} className="visually-hidden" type="file" accept=".sqlite,.db,.json,application/vnd.sqlite3,application/json" onChange={(event) => void importData(event.target.files?.[0])} />
+        <input ref={csvImportRef} className="visually-hidden" type="file" accept=".csv,text/csv" onChange={(event) => void importCsv(event.target.files?.[0])} />
       </main>
       {notice && <div className="toast" role="status">{notice}</div>}
     </div>
@@ -359,18 +535,42 @@ function App() {
 function Overview({
   portfolio,
   trades,
+  datasets,
+  selectedDatasetId,
+  selectedCode,
+  codes,
+  chartTrades,
+  prices: chartPrices,
+  chartStatus,
+  chartError,
+  onRetryChart,
+  onDatasetChange,
+  onCodeChange,
   onNewTrade,
   onDelete,
   onExport,
   onImport,
+  onImportCsv,
   storageReady
 }: {
   portfolio: ReturnType<typeof calculatePortfolio>
   trades: Trade[]
+  datasets: TradeDataset[]
+  selectedDatasetId: string
+  selectedCode: string
+  codes: string[]
+  chartTrades: Trade[]
+  prices: DailyPrice[]
+  chartStatus: 'idle' | 'loading' | 'ready' | 'error'
+  chartError: string
+  onRetryChart: () => void
+  onDatasetChange: (id: string) => void
+  onCodeChange: (code: string) => void
   onNewTrade: (side?: TradeSide) => void
   onDelete: (trade: Trade) => void | Promise<void>
   onExport: () => void | Promise<void>
   onImport: () => void
+  onImportCsv: () => void
   storageReady: boolean
 }) {
   const latestTrades = [...trades].sort(
@@ -390,11 +590,67 @@ function Overview({
         </button>
       </section>
 
+      <section className="dataset-controls" aria-label="交易数据集">
+        <label>
+          <span>当前数据集</span>
+          <select
+            value={selectedDatasetId}
+            onChange={(event) => onDatasetChange(event.target.value)}
+          >
+            {datasets.map((dataset) => (
+              <option key={dataset.id} value={dataset.id}>{dataset.name}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span>图表 ETF</span>
+          <select
+            value={selectedCode}
+            onChange={(event) => onCodeChange(event.target.value)}
+            disabled={codes.length === 0}
+          >
+            {codes.length === 0 && <option value="">暂无代码</option>}
+            {codes.map((code) => {
+              const trade = trades.find((item) => item.code === code)
+              return <option key={code} value={code}>{code} {trade?.name ?? ''}</option>
+            })}
+          </select>
+        </label>
+        <span className="dataset-trade-count">{trades.length} 条交易记录</span>
+      </section>
+
       <section className="metrics-grid" aria-label="收益概览">
         <MetricCard label="累计已实现盈亏" value={`¥${money(portfolio.totalProfit)}`} note={`${portfolio.closedCount} 次完整交易闭环`} tone={portfolio.totalProfit > 0 ? 'positive' : portfolio.totalProfit < 0 ? 'negative' : 'neutral'} icon="chart" />
         <MetricCard label="总体盈亏率" value={percent(portfolio.totalReturn)} note="已平仓交易 · 按投入金额加权" tone={portfolio.totalReturn > 0 ? 'positive' : portfolio.totalReturn < 0 ? 'negative' : 'neutral'} icon="arrow" />
         <MetricCard label="年化收益率" value={percent(portfolio.annualizedReturn)} note="按投入加权持有天数折算" tone={portfolio.annualizedReturn > 0 ? 'positive' : portfolio.annualizedReturn < 0 ? 'negative' : 'neutral'} icon="spark" />
         <MetricCard label="交易胜率" value={percent(portfolio.winRate)} note={`${portfolio.cycles.filter((cycle) => cycle.profit > 0).length} 盈 / ${portfolio.closedCount} 次已平仓`} tone="neutral" icon="grid" />
+      </section>
+
+      <section className="section-block chart-section">
+        <div className="section-heading">
+          <div>
+            <h2>历史价格与交易点位</h2>
+            <p>{selectedCode ? `${selectedCode} · 灰色虚线为每日收盘价，均线按交易日计算` : '导入 CSV 或录入交易后显示行情图表'}</p>
+          </div>
+          {chartStatus === 'loading' && <span className="chart-loading">正在获取公开日线行情…</span>}
+        </div>
+        {selectedCode && chartPrices.length > 0 ? (
+          <PriceChart prices={chartPrices} trades={chartTrades} cycles={portfolio.cycles} />
+        ) : (
+          <div className="chart-empty">
+            {chartStatus === 'loading'
+              ? '正在获取历史日线数据…'
+              : chartStatus === 'error'
+                ? '行情暂时不可用，可检查网络后重新选择数据集或代码'
+                : '此数据集暂无交易代码，导入 CSV 或录入手动交易后即可查看'}
+          </div>
+        )}
+        {chartError && (
+          <div className="chart-error" role="alert">
+            <span>{chartError}</span>
+            {chartStatus === 'error' && <button type="button" onClick={onRetryChart}>重试行情</button>}
+          </div>
+        )}
       </section>
 
       <section className="section-block">
@@ -425,8 +681,9 @@ function Overview({
 
       <section className="section-block history-section">
         <div className="section-heading history-heading">
-          <div><h2>最近交易</h2><p>记录保存在此设备并同步至阿里云 OSS</p></div>
+          <div><h2>数据集交易记录</h2><p>每个 CSV 文件独立统计；手动录入单独保存在「手动录入」数据集</p></div>
           <div className="history-actions">
+            <button className="quiet-button" onClick={onImportCsv} disabled={!storageReady}><Icon name="upload" size={15} />导入 CSV</button>
             <button className="quiet-button" onClick={onImport} disabled={!storageReady}><Icon name="upload" size={15} />导入备份</button>
             <button className="quiet-button" onClick={onExport} disabled={!storageReady}><Icon name="download" size={15} />导出 SQLite</button>
             <button className="text-button" onClick={() => onNewTrade('sell')}>录入卖出<Icon name="arrow" size={15} /></button>
@@ -435,15 +692,22 @@ function Overview({
         {latestTrades.length > 0 ? (
           <div className="table-wrap">
             <table className="data-table history-table">
-              <thead><tr><th>日期</th><th>方向</th><th>ETF</th><th>成交价</th><th>数量</th><th>策略说明</th><th><span className="visually-hidden">操作</span></th></tr></thead>
+              <thead><tr><th>日期</th><th>方向</th><th>ETF</th><th>成交价</th><th>数量</th><th>持仓</th><th>成本基准</th><th>盈亏</th><th>收益率</th><th>策略</th><th><span className="visually-hidden">操作</span></th></tr></thead>
               <tbody>
-                {latestTrades.slice(0, 8).map((trade) => (
+                {latestTrades.map((trade) => (
                   <tr key={trade.id}>
                     <td className="date-cell">{trade.date}</td>
                     <td><span className={`side-badge ${trade.side}`}>{trade.side === 'buy' ? '买入' : '卖出'}</span></td>
                     <td><div className="compact-fund"><strong>{trade.name}</strong><small>{trade.code}</small></div></td>
-                    <td>¥{price(trade.price)}</td><td>{trade.quantity.toLocaleString()} 份</td>
-                    <td className="note-cell" title={trade.note || '—'}>{trade.note || <span className="muted">—</span>}</td>
+                    <td>¥{priceFormat(trade.price)}</td>
+                    <td>{trade.quantity.toLocaleString()} 份</td>
+                    <td>{trade.position.toLocaleString()} 份</td>
+                    <td>¥{priceFormat(trade.costBasis)}</td>
+                    <td className={trade.profit > 0 ? 'positive-text' : trade.profit < 0 ? 'negative-text' : ''}>
+                      {trade.profit > 0 ? '+' : ''}¥{money(trade.profit)}
+                    </td>
+                    <td>{percent(trade.returnRate)}</td>
+                    <td className="note-cell" title={trade.strategy || '—'}>{trade.strategy || <span className="muted">—</span>}</td>
                     <td><button className="icon-button" aria-label={`删除 ${trade.code} ${trade.side === 'buy' ? '买入' : '卖出'}记录`} title="删除记录" onClick={() => onDelete(trade)}><Icon name="trash" size={15} /></button></td>
                   </tr>
                 ))}
@@ -517,6 +781,7 @@ function EmptyState({
 function EntryPage({
   side,
   setSide,
+  trades,
   positions,
   knownNames,
   initialCode,
@@ -525,6 +790,7 @@ function EntryPage({
 }: {
   side: TradeSide
   setSide: (side: TradeSide) => void
+  trades: Trade[]
   positions: ReturnType<typeof calculatePortfolio>['positions']
   knownNames: Map<string, string>
   initialCode: string
@@ -535,14 +801,48 @@ function EntryPage({
   const [name, setName] = useState('')
   const [priceInput, setPriceInput] = useState('')
   const [date, setDate] = useState(today)
-  const [note, setNote] = useState('')
+  const [strategy, setStrategy] = useState('')
+  const [formError, setFormError] = useState('')
   const [lookupState, setLookupState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const [lookupMessage, setLookupMessage] = useState('')
   const price = Number(priceInput)
   const quantity = side === 'buy'
-    ? Number.isFinite(price) && price > 0 ? Math.floor(BUY_BUDGET / price) : 0
+    ? Number.isFinite(price) && price > 0
+      ? Math.floor((BUY_BUDGET / price) / 100) * 100
+      : 0
     : positions.find((position) => position.code === code)?.quantity ?? 0
   const position = positions.find((item) => item.code === code)
+  const previewDetails = useMemo(() => {
+    if (
+      !name ||
+      !/^\d{6}$/.test(code) ||
+      !Number.isFinite(price) ||
+      price <= 0 ||
+      !Number.isSafeInteger(quantity) ||
+      quantity <= 0
+    ) {
+      return undefined
+    }
+    const previewTrade: Trade = {
+      id: '__entry-preview__',
+      datasetId: MANUAL_DATASET_ID,
+      strategy,
+      code,
+      name,
+      side,
+      date,
+      price,
+      quantity,
+      position: 0,
+      costBasis: 0,
+      profit: 0,
+      returnRate: 0,
+      createdAt: Number.MAX_SAFE_INTEGER
+    }
+    return calculateTradeDetails([...trades, previewTrade]).find(
+      (trade) => trade.id === previewTrade.id
+    )
+  }, [code, date, name, price, quantity, side, strategy, trades])
 
   useEffect(() => {
     const normalized = code.trim()
@@ -584,23 +884,45 @@ function EntryPage({
   }, [code, knownNames])
 
   useEffect(() => {
+    setFormError('')
     if (side === 'sell') setPriceInput('')
   }, [side, code])
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (lookupState !== 'ready' || !name) return
-    if (!Number.isFinite(price) || price <= 0 || !Number.isSafeInteger(quantity) || quantity <= 0) return
-    if (side === 'sell' && !position) return
+    if (lookupState !== 'ready' || !name) {
+      setFormError(lookupState === 'loading' ? 'ETF 名称仍在查询，请稍后再保存。' : '请先输入有效的 ETF 代码并完成名称查询。')
+      return
+    }
+    if (!Number.isFinite(price) || price <= 0) {
+      setFormError('请输入大于 0 的有效成交价。')
+      return
+    }
+    if (!Number.isSafeInteger(quantity) || quantity <= 0) {
+      setFormError(side === 'buy'
+        ? '按 ¥10,000 预算和 100 份整手规则计算后，买入数量为 0。'
+        : '该代码暂无可卖持仓，请先录入买入记录。')
+      return
+    }
+    if (side === 'sell' && !position) {
+      setFormError('该代码暂无可卖持仓，请先录入买入记录。')
+      return
+    }
+    setFormError('')
     onSave({
       id: crypto.randomUUID(),
+      datasetId: MANUAL_DATASET_ID,
+      strategy: strategy.trim(),
       code,
       name,
       side,
       date,
       price,
       quantity,
-      note: note.trim(),
+      position: 0,
+      costBasis: 0,
+      profit: 0,
+      returnRate: 0,
       createdAt: Date.now()
     })
   }
@@ -616,7 +938,7 @@ function EntryPage({
           <div className="entry-step"><span>02</span><div><strong>输入代码与成交价</strong><small>名称和交易数量自动计算</small></div></div>
           <div className="entry-step"><span>03</span><div><strong>写下你的策略</strong><small>复盘时，找回当时的判断</small></div></div>
         </div>
-        <div className="entry-tip"><Icon name="spark" size={17} /><span>单笔买入预算固定为 <strong>¥10,000</strong>，数量按价格自动取整。</span></div>
+        <div className="entry-tip"><Icon name="spark" size={17} /><span>单笔买入预算固定为 <strong>¥10,000</strong>，数量向下取整到 100 份。</span></div>
       </section>
       <section className="form-card">
         <div className="form-card-heading"><div><span className="form-kicker">TRADE ENTRY</span><h2>交易信息</h2></div><span className={`form-direction ${side}`}>{side === 'buy' ? '买入' : '卖出'}记录</span></div>
@@ -628,7 +950,7 @@ function EntryPage({
           <label className="field-label" htmlFor="etf-code">ETF 代码</label>
           <div className={`code-input-wrap ${lookupState === 'error' ? 'has-error' : ''}`}>
             <span className="input-prefix">#</span>
-            <input id="etf-code" autoComplete="off" inputMode="numeric" maxLength={6} placeholder="输入 6 位代码，如 510300" value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, ''))} required />
+            <input id="etf-code" autoComplete="off" inputMode="numeric" maxLength={6} placeholder="输入 6 位代码，如 510300" value={code} onChange={(event) => { setCode(event.target.value.replace(/\D/g, '')); setFormError('') }} required />
             {lookupState === 'loading' && <span className="lookup-spinner" aria-label="查询中" />}
           </div>
           <div className={`lookup-result ${lookupState}`} aria-live="polite">
@@ -649,19 +971,27 @@ function EntryPage({
             </div>
             <div className="field-group">
               <label className="field-label" htmlFor="trade-price">成交价 <span className="field-unit">元 / 份</span></label>
-              <div className="number-input-wrap"><span>¥</span><input id="trade-price" type="number" min="0.001" step="0.001" inputMode="decimal" placeholder="0.000" value={priceInput} onChange={(event) => setPriceInput(event.target.value)} required /></div>
+              <div className="number-input-wrap"><span>¥</span><input id="trade-price" type="number" step="0.0001" inputMode="decimal" placeholder="0.0000" value={priceInput} onChange={(event) => { setPriceInput(event.target.value); setFormError('') }} /></div>
             </div>
           </div>
 
           <div className="quantity-card">
-            <div><span className="quantity-label">{side === 'buy' ? '自动计算买入数量' : '自动匹配持仓数量'}</span><small>{side === 'buy' ? '¥10,000 ÷ 成交价，向下取整' : '同一代码累计买入数量'}</small></div>
+            <div><span className="quantity-label">{side === 'buy' ? '自动计算买入数量' : '自动匹配持仓数量'}</span><small>{side === 'buy' ? '¥10,000 ÷ 成交价，向下取整到 100 份' : '同一代码当前可卖持仓'}</small></div>
             <strong className={quantity > 0 ? '' : 'muted'}>{quantity > 0 ? quantity.toLocaleString() : '—'}<small>份</small></strong>
           </div>
 
-          <label className="field-label" htmlFor="strategy-note">策略说明 <span className="field-unit">选填</span></label>
-          <textarea id="strategy-note" rows={4} maxLength={500} placeholder={side === 'buy' ? '为什么选择现在买入？预期是什么？' : '触发了什么卖出条件？这次复盘有什么收获？'} value={note} onChange={(event) => setNote(event.target.value)} />
-          <div className="character-count">{note.length} / 500</div>
-          <div className="form-actions"><button type="button" className="cancel-button" onClick={onCancel}>取消</button><button type="submit" className={`primary-button submit-button ${side}`} disabled={lookupState !== 'ready' || !name || !Number.isFinite(price) || price <= 0 || quantity <= 0 || (side === 'sell' && !position)}>{side === 'buy' ? '保存买入记录' : '确认卖出并闭环'}<Icon name="arrow" size={16} /></button></div>
+          <div className="entry-derived-grid" aria-label="表格派生字段预览">
+            <div><span>持仓</span><strong>{previewDetails?.position.toLocaleString() ?? '—'}</strong></div>
+            <div><span>成本基准</span><strong>{previewDetails ? `¥${priceFormat(previewDetails.costBasis)}` : '—'}</strong></div>
+            <div><span>盈亏</span><strong className={previewDetails?.profit && previewDetails.profit > 0 ? 'positive-text' : previewDetails?.profit && previewDetails.profit < 0 ? 'negative-text' : ''}>{previewDetails ? `¥${money(previewDetails.profit)}` : '—'}</strong></div>
+            <div><span>收益率%</span><strong>{previewDetails ? `${(previewDetails.returnRate * 100).toFixed(2)}%` : '—'}</strong></div>
+          </div>
+
+          <label className="field-label" htmlFor="strategy-note">策略 <span className="field-unit">选填</span></label>
+          <textarea id="strategy-note" rows={4} maxLength={500} placeholder={side === 'buy' ? '为什么选择现在买入？预期是什么？' : '触发了什么卖出条件？这次复盘有什么收获？'} value={strategy} onChange={(event) => { setStrategy(event.target.value); setFormError('') }} />
+          <div className="character-count">{strategy.length} / 500</div>
+          {formError && <p className="entry-form-error" role="alert">{formError}</p>}
+          <div className="form-actions"><button type="button" className="cancel-button" onClick={onCancel}>取消</button><button type="submit" className={`primary-button submit-button ${side}`}>{side === 'buy' ? '保存买入记录' : '确认卖出并闭环'}<Icon name="arrow" size={16} /></button></div>
         </form>
         {side === 'sell' && <p className="sell-disclaimer">卖出数量为该代码当前全部持仓。确认卖出后，将按所有买入成本计算本次交易闭环盈亏。</p>}
       </section>

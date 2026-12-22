@@ -59,3 +59,32 @@ test('starts a new closure after a full sale', () => {
   assert.equal(portfolio.winRate, 0)
   assert.equal(portfolio.positions[0].averageCost, 8)
 })
+
+test('realizes partial sales while keeping the remaining position open', () => {
+  const portfolio = calculatePortfolio([
+    buy('buy-1', '2026-01-01', 10, 1000),
+    sell('sell-1', '2026-01-11', 12, 500)
+  ])
+
+  assert.equal(portfolio.closedCount, 1)
+  assert.equal(portfolio.cycles[0].profit, 1000)
+  assert.equal(portfolio.positions[0].quantity, 500)
+  assert.equal(portfolio.positions[0].averageCost, 10)
+})
+
+test('uses recorded spreadsheet profit and return values for imported datasets', () => {
+  const spreadsheetSale = {
+    ...sell('sell-1', '2026-01-11', 12, 100),
+    costBasis: 10,
+    profit: 175,
+    returnRate: 0.175
+  }
+  const portfolio = calculatePortfolio([
+    buy('buy-1', '2026-01-01', 10, 100),
+    spreadsheetSale
+  ], true)
+
+  assert.equal(portfolio.totalProfit, 175)
+  assert.equal(portfolio.totalReturn, 0.175)
+  assert.equal(portfolio.cycles[0].profit, 175)
+})

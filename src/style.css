@@ -87,6 +87,11 @@ h1 { margin: 10px 0 7px; color: #1b2d26; font-size: 37.8px; font-weight: 600; le
 .section-heading h2 { margin: 0; color: #293a32; font-size: 18.2px; font-weight: 600; }
 .section-heading p { margin: 4px 0 0; color: #98a19b; font-size: 12.6px; }
 .section-count { padding: 5px 8px; color: #78877e; background: #f3f6f3; border-radius: 12px; font-size: 12.6px; white-space: nowrap; }
+.dataset-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin: -7px 0 19px; padding: 12px 14px; background: #fff; border: 1px solid #e9ede9; border-radius: 9px; }
+.dataset-controls label { display: flex; min-width: 210px; flex-direction: column; gap: 5px; color: #87918b; font-size: 12.6px; }
+.dataset-controls select { height: 34px; padding: 0 9px; color: #435249; background: #fff; border: 1px solid #e2e8e2; border-radius: 6px; font: inherit; }
+.dataset-controls select:focus { border-color: #83aa8d; outline: 3px solid #5c946d16; }
+.dataset-trade-count { margin: 0 0 8px auto; color: #88948d; font-size: 12.6px; }
 .table-wrap { width: 100%; overflow-x: auto; }
 .data-table { width: 100%; border-collapse: collapse; text-align: left; white-space: nowrap; }
 .data-table thead { background: #fafbf9; }
@@ -129,6 +134,24 @@ h1 { margin: 10px 0 7px; color: #1b2d26; font-size: 37.8px; font-weight: 600; le
 .cycle-empty strong, .cycle-empty small { display: block; }
 .cycle-empty strong { color: #57645c; font-size: 14px; font-weight: 500; }
 .cycle-empty small { margin-top: 4px; color: #9ba49e; font-size: 12.6px; }
+.chart-section .section-heading { align-items: flex-start; }
+.chart-loading { color: #788e7f; font-size: 12.6px; white-space: nowrap; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 9px 16px; padding: 0 19px 11px; color: #7d8981; font-size: 12.6px; }
+.chart-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.chart-legend i { display: inline-block; width: 15px; height: 3px; flex: 0 0 auto; border-radius: 2px; }
+.chart-legend .legend-price { height: 0; background: transparent; border-top: 2px dashed #929894; border-radius: 0; }
+.chart-legend .legend-buy, .chart-legend .legend-sell { width: 0; height: 0; background: transparent; border-right: 5px solid transparent; border-left: 5px solid transparent; border-radius: 0; }
+.chart-legend .legend-buy { border-bottom: 8px solid #d34f45; }
+.chart-legend .legend-sell { border-top: 8px solid #378252; }
+.price-chart-wrap { padding: 0 12px 12px; }
+.price-chart { display: block; width: 100%; height: auto; overflow: visible; }
+.chart-grid-line { stroke: #edf0ed; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.chart-axis-text { fill: #8d9891; font-size: 12px; }
+.chart-profit-label { font-size: 11px; font-weight: 700; paint-order: stroke; stroke: #fff; stroke-linejoin: round; stroke-width: 3px; }
+.chart-empty { display: grid; min-height: 180px; place-items: center; padding: 18px; color: #98a29c; background: #fbfcfa; border-top: 1px solid #f0f2ef; font-size: 14px; text-align: center; }
+.chart-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 18px 14px; padding: 8px 10px; color: #a45b50; background: #fbf1ee; border-radius: 6px; font-size: 12.6px; }
+.chart-error button { flex: 0 0 auto; padding: 4px 8px; color: #9c554a; background: #fff; border: 1px solid #efdad5; border-radius: 5px; font: inherit; }
+.entry-form-error { margin: 10px 0 0; padding: 8px 10px; color: #a64e43; background: #fbefed; border: 1px solid #f2d9d4; border-radius: 6px; font-size: 12.6px; line-height: 1.55; }
 .page-footer { display: flex; justify-content: space-between; gap: 12px; padding: 17px 2px 4px; color: #a2aaa5; font-size: 12.6px; }
 .toast { position: fixed; right: 24px; bottom: 24px; z-index: 5; padding: 11px 15px; color: white; background: #234f3d; border-radius: 8px; box-shadow: 0 8px 25px #183a2b35; font-size: 15.4px; animation: toast-in .2s ease-out; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
@@ -190,6 +213,10 @@ input[type=number] { appearance: textfield; }
 .quantity-card > div > small { display: block; margin-top: 4px; color: #a0aaa3; font-size: 11.2px; }
 .quantity-card > strong { color: #327149; font-size: 26.6px; font-weight: 600; letter-spacing: -.03em; }
 .quantity-card > strong small { margin-left: 4px; color: #7c9281; font-size: 12.6px; font-weight: 400; }
+.entry-derived-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; margin: -5px 0 15px; }
+.entry-derived-grid > div { min-width: 0; padding: 8px; background: #fbfcfa; border: 1px solid #edf0eb; border-radius: 6px; }
+.entry-derived-grid span { display: block; overflow: hidden; color: #96a099; font-size: 11.2px; text-overflow: ellipsis; white-space: nowrap; }
+.entry-derived-grid strong { display: block; overflow: hidden; margin-top: 4px; color: #536159; font-size: 12.6px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 textarea { display: block; width: 100%; min-height: 78px; resize: vertical; padding: 10px; color: #46544c; border: 1px solid #e4e9e4; border-radius: 6px; outline: none; font-size: 14px; line-height: 1.7; }
 .character-count { margin-top: 4px; color: #adb5af; text-align: right; font-size: 11.2px; }
 .form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
@@ -243,6 +270,12 @@ textarea { display: block; width: 100%; min-height: 78px; resize: vertical; padd
   .section-block { margin-top: 14px; }
   .section-heading { padding: 14px 13px 12px; }
   .section-heading h2 { font-size: 16.8px; }
+  .dataset-controls { gap: 8px; margin: -4px 0 15px; padding: 10px; }
+  .dataset-controls label { min-width: min(100%, 210px); flex: 1 1 42%; font-size: 11.2px; }
+  .dataset-trade-count { width: 100%; margin: 0; font-size: 11.2px; }
+  .chart-legend { gap: 8px 11px; padding-right: 13px; padding-left: 13px; font-size: 11.2px; }
+  .chart-loading { font-size: 11.2px; white-space: normal; }
+  .chart-empty { min-height: 140px; }
   .history-heading { align-items: flex-start; }
   .history-heading .section-count { display: none; }
   .history-actions { flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
@@ -250,7 +283,7 @@ textarea { display: block; width: 100%; min-height: 78px; resize: vertical; padd
   .history-actions .text-button { font-size: 11.2px; }
   .data-table { min-width: 610px; }
   .data-table th, .data-table td { padding-right: 11px; padding-left: 11px; }
-  .history-table { min-width: 750px; }
+  .history-table { min-width: 1160px; }
   .page-footer { flex-direction: column; gap: 5px; padding-top: 13px; font-size: 11.2px; }
   .sync-panel { padding: 14px; }
   .sync-actions { flex-wrap: wrap; }
@@ -261,6 +294,10 @@ textarea { display: block; width: 100%; min-height: 78px; resize: vertical; padd
   .entry-steps { display: none; }
   .entry-tip { margin-top: 12px; padding: 8px 10px; }
   .form-card { width: 100%; padding: 17px 15px 15px; }
+  .entry-derived-grid { gap: 5px; }
+  .entry-derived-grid > div { padding: 6px; }
+  .entry-derived-grid span { font-size: 10.5px; }
+  .entry-derived-grid strong { font-size: 11.2px; }
   .toast { right: 14px; bottom: 75px; left: 14px; text-align: center; }
 }
 @media (max-width: 430px) {

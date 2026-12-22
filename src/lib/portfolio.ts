@@ -2,13 +2,18 @@ export type TradeSide = 'buy' | 'sell'
 
 export type Trade = {
   id: string
+  datasetId: string
+  strategy: string
   code: string
   name: string
   side: TradeSide
   date: string
   price: number
   quantity: number
-  note: string
+  position: number
+  costBasis: number
+  profit: number
+  returnRate: number
   createdAt: number
 }
 
@@ -17,6 +22,7 @@ export type ClosedCycle = {
   name: string
   buyDate: string
   sellDate: string
+  sellTradeId: string
   buyAmount: number
   sellAmount: number
   profit: number
@@ -59,18 +65,24 @@ export type SymbolStats = {
   openQuantity: number
 }
 
+type OpenLot = {
+  trade: Trade
+  quantity: number
+}
+
 type OpenCycle = {
   code: string
   name: string
-  buys: Trade[]
+  lots: OpenLot[]
   quantity: number
   amount: number
 }
 
-export function calculatePortfolio(trades: Trade[]): Portfolio {
-  const chronological = [...trades].sort(
-    (a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt
-  )
+export function calculatePortfolio(
+  trades: Trade[],
+  useRecordedMetrics = false
+): Portfolio {
+  const chronological = sortTrades(trades)
   const openByCode = new Map<string, OpenCycle>()
   const cycles: ClosedCycle[] = []
 
@@ -81,13 +93,13 @@ export function calculatePortfolio(trades: Trade[]): Portfolio {
         open = {
           code: trade.code,
           name: trade.name,
-          buys: [],
+          lots: [],
           quantity: 0,
           amount: 0
         }
         openByCode.set(trade.code, open)
       }
-      open.buys.push(trade)
+      open.lots.push({ trade, quantity: trade.quantity })
       open.quantity += trade.quantity
       open.amount += trade.price * trade.quantity
       open.name = trade.name
@@ -98,33 +110,60 @@ export function calculatePortfolio(trades: Trade[]): Portfolio {
       continue
     }
 
-    const buyAmount = open.amount
+    const quantityBeforeSale = open.quantity
     const sellAmount = trade.price * trade.quantity
-    const profit = sellAmount - buyAmount
-    const weightedDays = open.buys.reduce(
-      (total, buy) =>
+    const calculatedBuyAmount = (open.amount / quantityBeforeSale) * trade.quantity
+    const buyAmount =
+      useRecordedMetrics && trade.returnRate !== 0
+        ? trade.profit / trade.returnRate
+        : useRecordedMetrics && trade.costBasis > 0
+          ? trade.costBasis * trade.quantity
+          : calculatedBuyAmount
+    const profit = useRecordedMetrics ? trade.profit : sellAmount - buyAmount
+    const weightedDays = open.lots.reduce(
+      (total, lot) =>
         total +
-        buy.price *
-          buy.quantity *
-          Math.max(0, dayDifference(buy.date, trade.date)),
+        lot.trade.price *
+          lot.quantity *
+          Math.max(0, dayDifference(lot.trade.date, trade.date)),
       0
     )
     const holdingDays =
-      buyAmount > 0 ? Math.max(1, Math.round(weightedDays / buyAmount)) : 1
+      buyAmount > 0
+        ? Math.max(
+            1,
+            Math.round(
+              (weightedDays * (trade.quantity / quantityBeforeSale)) / buyAmount
+            )
+          )
+        : 1
 
     cycles.push({
       code: trade.code,
       name: trade.name || open.name,
-      buyDate: open.buys[0]?.date ?? trade.date,
+      buyDate: open.lots[0]?.trade.date ?? trade.date,
       sellDate: trade.date,
+      sellTradeId: trade.id,
       buyAmount,
       sellAmount,
       profit,
-      returnRate: buyAmount > 0 ? profit / buyAmount : 0,
+      returnRate:
+        useRecordedMetrics && trade.returnRate !== 0
+          ? trade.returnRate
+          : buyAmount > 0
+            ? profit / buyAmount
+            : 0,
       holdingDays,
-      buyQuantity: open.quantity
+      buyQuantity: trade.quantity
     })
-    openByCode.delete(trade.code)
+
+    const remainingRatio = (quantityBeforeSale - trade.quantity) / quantityBeforeSale
+    open.quantity -= trade.quantity
+    open.amount -= calculatedBuyAmount
+    open.lots = open.lots
+      .map((lot) => ({ ...lot, quantity: lot.quantity * remainingRatio }))
+      .filter((lot) => lot.quantity > 0)
+    if (open.quantity === 0) openByCode.delete(trade.code)
   }
 
   const positions = [...openByCode.values()]
@@ -135,11 +174,13 @@ export function calculatePortfolio(trades: Trade[]): Portfolio {
       quantity: position.quantity,
       cost: position.amount,
       averageCost: position.amount / position.quantity,
-      buyDate: position.buys[0]?.date ?? ''
+      buyDate: position.lots[0]?.trade.date ?? ''
     }))
   const totalBuyAmount = cycles.reduce((sum, cycle) => sum + cycle.buyAmount, 0)
   const totalSellAmount = cycles.reduce((sum, cycle) => sum + cycle.sellAmount, 0)
-  const totalProfit = totalSellAmount - totalBuyAmount
+  const totalProfit = useRecordedMetrics
+    ? cycles.reduce((sum, cycle) => sum + cycle.profit, 0)
+    : totalSellAmount - totalBuyAmount
   const totalReturn = totalBuyAmount > 0 ? totalProfit / totalBuyAmount : 0
   const weightedHoldingDays =
     totalBuyAmount > 0
@@ -212,6 +253,55 @@ export function calculatePortfolio(trades: Trade[]): Portfolio {
   }
 }
 
+export function calculateTradeDetails(trades: Trade[]): Trade[] {
+  const openByCode = new Map<string, { quantity: number; amount: number }>()
+  const details = new Map<string, Omit<Trade, 'id' | 'datasetId' | 'strategy' | 'code' | 'name' | 'side' | 'date' | 'price' | 'quantity' | 'createdAt'>>()
+
+  for (const trade of sortTrades(trades)) {
+    const open = openByCode.get(trade.code) ?? { quantity: 0, amount: 0 }
+    if (trade.side === 'buy') {
+      open.quantity += trade.quantity
+      open.amount += trade.price * trade.quantity
+      openByCode.set(trade.code, open)
+      details.set(trade.id, {
+        position: open.quantity,
+        costBasis: open.amount / open.quantity,
+        profit: 0,
+        returnRate: 0
+      })
+      continue
+    }
+
+    const costBasis = open.quantity > 0 ? open.amount / open.quantity : 0
+    const validSale = trade.quantity > 0 && trade.quantity <= open.quantity
+    const buyAmount = validSale ? costBasis * trade.quantity : 0
+    const profit = validSale ? trade.price * trade.quantity - buyAmount : 0
+    if (validSale) {
+      open.quantity -= trade.quantity
+      open.amount -= buyAmount
+      if (open.quantity === 0) openByCode.delete(trade.code)
+      else openByCode.set(trade.code, open)
+    }
+    details.set(trade.id, {
+      position: open.quantity,
+      costBasis,
+      profit,
+      returnRate: buyAmount > 0 ? profit / buyAmount : 0
+    })
+  }
+
+  return trades.map((trade) => ({ ...trade, ...details.get(trade.id) }))
+}
+
+export function sortTrades(trades: Trade[]): Trade[] {
+  return [...trades].sort(
+    (first, second) =>
+      first.date.localeCompare(second.date) ||
+      first.createdAt - second.createdAt ||
+      first.id.localeCompare(second.id)
+  )
+}
+
 function dayDifference(start: string, end: string): number {
   const startTime = new Date(`${start}T00:00:00`).getTime()
   const endTime = new Date(`${end}T00:00:00`).getTime()
@@ -227,6 +317,8 @@ export function isTradeList(value: unknown): value is Trade[] {
         typeof trade === 'object' &&
         trade !== null &&
         typeof trade.id === 'string' &&
+        typeof trade.datasetId === 'string' &&
+        typeof trade.strategy === 'string' &&
         typeof trade.code === 'string' &&
         /^\d{6}$/.test(trade.code) &&
         typeof trade.name === 'string' &&
@@ -238,8 +330,18 @@ export function isTradeList(value: unknown): value is Trade[] {
         typeof trade.quantity === 'number' &&
         Number.isSafeInteger(trade.quantity) &&
         trade.quantity > 0 &&
-        typeof trade.note === 'string' &&
-        typeof trade.createdAt === 'number'
+        typeof trade.position === 'number' &&
+        Number.isSafeInteger(trade.position) &&
+        trade.position >= 0 &&
+        typeof trade.costBasis === 'number' &&
+        Number.isFinite(trade.costBasis) &&
+        trade.costBasis >= 0 &&
+        typeof trade.profit === 'number' &&
+        Number.isFinite(trade.profit) &&
+        typeof trade.returnRate === 'number' &&
+        Number.isFinite(trade.returnRate) &&
+        typeof trade.createdAt === 'number' &&
+        Number.isFinite(trade.createdAt)
     )
   )
 }

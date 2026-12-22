@@ -4,7 +4,11 @@ import {
   type LedgerDatabase
 } from './database'
 import { mergeRemoteDatabase } from './storage'
-import { createSqliteFile, parseSqliteFile } from './sqlite-database'
+import {
+  createSqliteFile,
+  getSqliteSchemaVersion,
+  parseSqliteFile
+} from './sqlite-database'
 
 const OSS_OBJECT_URL =
   'https://shoudong1.oss-cn-hangzhou.aliyuncs.com/trades.sqlite'
@@ -13,7 +17,7 @@ const LEGACY_OSS_OBJECT_URL =
 
 type RemoteDatabase = {
   database: LedgerDatabase
-  isSqlite: boolean
+  isCurrentSqlite: boolean
 }
 
 async function fetchObject(url: string): Promise<Response> {
@@ -28,7 +32,7 @@ async function readRemoteDatabase(): Promise<RemoteDatabase> {
   if (response.status === 404) {
     const legacyResponse = await fetchObject(LEGACY_OSS_OBJECT_URL)
     if (legacyResponse.status === 404) {
-      return { database: createEmptyDatabase(), isSqlite: false }
+      return { database: createEmptyDatabase(), isCurrentSqlite: false }
     }
     if (!legacyResponse.ok) {
       throw new Error(
@@ -37,15 +41,17 @@ async function readRemoteDatabase(): Promise<RemoteDatabase> {
     }
     return {
       database: parseLegacyJsonDatabase(await legacyResponse.text()),
-      isSqlite: false
+      isCurrentSqlite: false
     }
   }
   if (!response.ok) {
     throw new Error(`无法拉取 OSS SQLite 数据库（HTTP ${response.status}）`)
   }
+  const bytes = new Uint8Array(await response.arrayBuffer())
+  const version = await getSqliteSchemaVersion(bytes)
   return {
-    database: await parseSqliteFile(new Uint8Array(await response.arrayBuffer())),
-    isSqlite: true
+    database: await parseSqliteFile(bytes),
+    isCurrentSqlite: version === 2
   }
 }
 
@@ -76,7 +82,7 @@ function databasesMatch(first: LedgerDatabase, second: LedgerDatabase): boolean 
 export async function syncDatabaseWithOSS(): Promise<number> {
   const remote = await readRemoteDatabase()
   const merged = await mergeRemoteDatabase(remote.database)
-  if (!remote.isSqlite || !databasesMatch(remote.database, merged)) {
+  if (!remote.isCurrentSqlite || !databasesMatch(remote.database, merged)) {
     await writeRemoteDatabase(merged)
   }
   return merged.trades.length

@@ -1,13 +1,19 @@
 import {
+  addPricesToDatabase,
   addTradeToDatabase,
   createEmptyDatabase,
   deleteTradeFromDatabase,
   mergeDatabases,
   parseLegacyJsonDatabase,
+  type DailyPrice,
   type LedgerDatabase
 } from './database'
 import { isTradeList, type Trade } from './portfolio'
-import { createSqliteFile, parseSqliteFile } from './sqlite-database'
+import {
+  createSqliteFile,
+  getSqliteSchemaVersion,
+  parseSqliteFile
+} from './sqlite-database'
 
 const LEGACY_STORAGE_KEY = 'shoudong-etf-trades-v2'
 const LOCAL_DATABASE_NAME = 'shoudong-etf-ledger'
@@ -75,7 +81,13 @@ async function writeSqliteFile(bytes: Uint8Array): Promise<void> {
 
 async function readDatabaseUnlocked(): Promise<LedgerDatabase> {
   const bytes = await readSqliteFile()
-  if (bytes) return parseSqliteFile(new Uint8Array(bytes))
+  if (bytes) {
+    const sqliteBytes = new Uint8Array(bytes)
+    const version = await getSqliteSchemaVersion(sqliteBytes)
+    const database = await parseSqliteFile(sqliteBytes)
+    if (version !== 2) await writeDatabaseUnlocked(database)
+    return database
+  }
 
   const legacyText = window.localStorage.getItem(LEGACY_STORAGE_KEY)
   const database = legacyText
@@ -90,38 +102,34 @@ async function writeDatabaseUnlocked(database: LedgerDatabase): Promise<void> {
   await writeSqliteFile(await createSqliteFile(database))
 }
 
+export async function loadDatabase(): Promise<LedgerDatabase> {
+  return runExclusive(readDatabaseUnlocked)
+}
+
 export async function loadTrades(): Promise<Trade[]> {
-  return runExclusive(async () => (await readDatabaseUnlocked()).trades)
+  return (await loadDatabase()).trades
 }
 
-export async function saveTrades(trades: Trade[]): Promise<void> {
-  if (!isTradeList(trades)) throw new Error('交易记录格式不正确，未保存')
-  await runExclusive(async () => {
-    const database = await readDatabaseUnlocked()
-    database.trades = trades
-    await writeDatabaseUnlocked(database)
-  })
-}
-
-export async function deleteTrade(id: string): Promise<Trade[]> {
+export async function addTrade(trade: Trade): Promise<LedgerDatabase> {
+  if (!isTradeList([trade])) throw new Error('交易记录格式不正确，未保存')
   return runExclusive(async () => {
     const database = await readDatabaseUnlocked()
-    const trades = deleteTradeFromDatabase(database, id)
+    addTradeToDatabase(database, trade)
     await writeDatabaseUnlocked(database)
-    return trades
+    return database
   })
 }
 
-export async function addTrade(trade: Trade): Promise<Trade[]> {
+export async function deleteTrade(id: string): Promise<LedgerDatabase> {
   return runExclusive(async () => {
     const database = await readDatabaseUnlocked()
-    const trades = addTradeToDatabase(database, trade)
+    deleteTradeFromDatabase(database, id)
     await writeDatabaseUnlocked(database)
-    return trades
+    return database
   })
 }
 
-export async function importDatabaseFile(file: File): Promise<Trade[]> {
+export async function importDatabaseFile(file: File): Promise<LedgerDatabase> {
   const bytes = new Uint8Array(await file.arrayBuffer())
   let imported: LedgerDatabase
   if (new TextDecoder().decode(bytes.subarray(0, 16)).startsWith('SQLite format 3')) {
@@ -133,7 +141,51 @@ export async function importDatabaseFile(file: File): Promise<Trade[]> {
   return runExclusive(async () => {
     const merged = mergeDatabases(await readDatabaseUnlocked(), imported)
     await writeDatabaseUnlocked(merged)
-    return merged.trades
+    return merged
+  })
+}
+
+export async function importCsvDataset(
+  dataset: LedgerDatabase['datasets'][number],
+  trades: Trade[]
+): Promise<LedgerDatabase> {
+  if (
+    dataset.kind !== 'csv' ||
+    !dataset.id ||
+    !dataset.name ||
+    !Number.isFinite(dataset.createdAt) ||
+    !isTradeList(trades) ||
+    trades.some((trade) => trade.datasetId !== dataset.id)
+  ) {
+    throw new Error('CSV 数据集格式不正确，未导入任何记录')
+  }
+  return runExclusive(async () => {
+    const database = await readDatabaseUnlocked()
+    const newTradeIds = new Set(trades.map((trade) => trade.id))
+    if (database.datasets.some((item) => item.id === dataset.id)) {
+      throw new Error('该 CSV 数据集已存在，请重新选择文件')
+    }
+    if (
+      newTradeIds.size !== trades.length ||
+      trades.some((trade) =>
+        database.trades.some((existing) => existing.id === trade.id)
+      )
+    ) {
+      throw new Error('CSV 中的交易编号重复，未导入任何记录')
+    }
+    database.datasets.push(dataset)
+    database.trades = [...database.trades, ...trades]
+    await writeDatabaseUnlocked(database)
+    return database
+  })
+}
+
+export async function saveDailyPrices(prices: DailyPrice[]): Promise<LedgerDatabase> {
+  return runExclusive(async () => {
+    const database = await readDatabaseUnlocked()
+    addPricesToDatabase(database, prices)
+    await writeDatabaseUnlocked(database)
+    return database
   })
 }
 
