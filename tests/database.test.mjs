@@ -128,6 +128,31 @@ test('deleting a trade records a tombstone', () => {
   assert.deepEqual(database.deletedTradeIds, ['buy-1'])
 })
 
+test('deletes one CSV trade without removing its dataset or sibling records', () => {
+  const database = createEmptyDatabase()
+  const dataset = {
+    id: 'csv-file-1',
+    name: 'trades.csv',
+    kind: 'csv',
+    createdAt: 1767225600000
+  }
+  database.datasets.push(dataset)
+  addTradeToDatabase(database, {
+    ...trade('csv-row-1'),
+    datasetId: dataset.id
+  })
+  addTradeToDatabase(database, {
+    ...trade('csv-row-2'),
+    datasetId: dataset.id
+  })
+
+  deleteTradeFromDatabase(database, 'csv-row-1')
+
+  assert.deepEqual(database.trades.map(({ id }) => id), ['csv-row-2'])
+  assert.ok(database.datasets.some(({ id }) => id === dataset.id))
+  assert.deepEqual(database.deletedTradeIds, ['csv-row-1'])
+})
+
 test('merges datasets and keeps the freshest daily price per ETF date', () => {
   const local = createEmptyDatabase()
   const csvDataset = {

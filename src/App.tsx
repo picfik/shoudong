@@ -407,10 +407,16 @@ function App() {
 
   async function deleteTrade(trade: Trade) {
     const label = `${trade.date} ${trade.code} ${trade.side === 'buy' ? '买入' : '卖出'}`
-    if (!window.confirm(`删除这条${label}记录？统计数据会随之重新计算。`)) return
+    const datasetName =
+      datasets.find((dataset) => dataset.id === trade.datasetId)?.name ?? '当前数据集'
+    if (
+      !window.confirm(
+        `从「${datasetName}」中删除 ${label}？只删除这一条记录，不会删除其他交易或整个数据集。`
+      )
+    ) return
     try {
       applyDatabase(await removeTrade(trade.id))
-      showNotice('记录已删除')
+      showNotice(`已删除 ${label}，统计数据已重新计算`)
       await runOSSSync('push', true)
     } catch (error) {
       showNotice(error instanceof Error ? error.message : '保存删除操作失败')
@@ -635,7 +641,12 @@ function Overview({
           {chartStatus === 'loading' && <span className="chart-loading">正在获取公开日线行情…</span>}
         </div>
         {selectedCode && chartPrices.length > 0 ? (
-          <PriceChart prices={chartPrices} trades={chartTrades} cycles={portfolio.cycles} />
+          <PriceChart
+            key={`${selectedDatasetId}-${selectedCode}`}
+            prices={chartPrices}
+            trades={chartTrades}
+            cycles={portfolio.cycles}
+          />
         ) : (
           <div className="chart-empty">
             {chartStatus === 'loading'
@@ -708,7 +719,16 @@ function Overview({
                     </td>
                     <td>{percent(trade.returnRate)}</td>
                     <td className="note-cell" title={trade.strategy || '—'}>{trade.strategy || <span className="muted">—</span>}</td>
-                    <td><button className="icon-button" aria-label={`删除 ${trade.code} ${trade.side === 'buy' ? '买入' : '卖出'}记录`} title="删除记录" onClick={() => onDelete(trade)}><Icon name="trash" size={15} /></button></td>
+                    <td>
+                      <button
+                        className="row-delete-button"
+                        aria-label={`删除 ${trade.date} ${trade.code} ${trade.side === 'buy' ? '买入' : '卖出'}记录`}
+                        title="只删除当前这一条交易"
+                        onClick={() => onDelete(trade)}
+                      >
+                        <Icon name="trash" size={15} />删除
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>

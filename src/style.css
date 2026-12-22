@@ -122,6 +122,8 @@ h1 { margin: 10px 0 7px; color: #1b2d26; font-size: 37.8px; font-weight: 600; le
 .note-cell { max-width: 190px; overflow: hidden; text-overflow: ellipsis; }
 .icon-button { display: grid; width: 27px; height: 27px; place-items: center; color: #9aa39e; background: transparent; border: 0; border-radius: 5px; }
 .icon-button:hover { color: #bb5c51; background: #fbefed; }
+.row-delete-button { display: inline-flex; height: 29px; align-items: center; gap: 5px; padding: 0 8px; color: #a45b50; background: #fff; border: 1px solid #f0dfda; border-radius: 6px; font-size: 12.6px; }
+.row-delete-button:hover { color: #943f35; background: #fbefed; border-color: #e8c9c1; }
 .empty-state { display: flex; min-height: 170px; flex-direction: column; align-items: center; justify-content: center; padding: 20px; text-align: center; }
 .empty-icon { display: grid; width: 38px; height: 38px; place-items: center; color: #6b9479; background: #eff5f0; border-radius: 12px; }
 .empty-state > strong { margin-top: 10px; color: #3d4c44; font-size: 15.4px; font-weight: 600; }
@@ -136,6 +138,14 @@ h1 { margin: 10px 0 7px; color: #1b2d26; font-size: 37.8px; font-weight: 600; le
 .cycle-empty small { margin-top: 4px; color: #9ba49e; font-size: 12.6px; }
 .chart-section .section-heading { align-items: flex-start; }
 .chart-loading { color: #788e7f; font-size: 12.6px; white-space: nowrap; }
+.chart-interaction-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 19px 6px; }
+.chart-interaction-hint { color: #89938d; font-size: 11.5px; }
+.chart-controls { display: flex; flex: 0 0 auto; align-items: center; gap: 5px; }
+.chart-controls button { min-width: 29px; height: 27px; padding: 0 7px; color: #637168; background: #fff; border: 1px solid #e5eae5; border-radius: 5px; font-size: 13px; }
+.chart-controls button:hover:not(:disabled) { color: #34764d; background: #f3f8f3; border-color: #b7cdbb; }
+.chart-controls button:disabled { color: #bac1bb; background: #f8f9f8; cursor: not-allowed; }
+.chart-range-label { padding: 0 19px 8px; color: #718078; font-size: 11.5px; text-align: center; }
+.chart-range-label span { color: #9aa39e; }
 .chart-legend { display: flex; flex-wrap: wrap; gap: 9px 16px; padding: 0 19px 11px; color: #7d8981; font-size: 12.6px; }
 .chart-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .chart-legend i { display: inline-block; width: 15px; height: 3px; flex: 0 0 auto; border-radius: 2px; }
@@ -144,10 +154,27 @@ h1 { margin: 10px 0 7px; color: #1b2d26; font-size: 37.8px; font-weight: 600; le
 .chart-legend .legend-buy { border-bottom: 8px solid #d34f45; }
 .chart-legend .legend-sell { border-top: 8px solid #378252; }
 .price-chart-wrap { padding: 0 12px 12px; }
-.price-chart { display: block; width: 100%; height: auto; overflow: visible; }
+.chart-plot-area { position: relative; }
+.price-chart { display: block; width: 100%; height: auto; overflow: visible; cursor: crosshair; }
+.price-chart:focus { outline: 2px solid #8eaf91; outline-offset: -2px; }
 .chart-grid-line { stroke: #edf0ed; stroke-width: 1; vector-effect: non-scaling-stroke; }
 .chart-axis-text { fill: #8d9891; font-size: 12px; }
 .chart-profit-label { font-size: 11px; font-weight: 700; paint-order: stroke; stroke: #fff; stroke-linejoin: round; stroke-width: 3px; }
+.chart-crosshair line { stroke: #67766c; stroke-width: 1; stroke-dasharray: 3 4; opacity: .7; vector-effect: non-scaling-stroke; }
+.chart-crosshair-dot { fill: #fff; stroke: #59695f; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.chart-tooltip { position: absolute; z-index: 2; width: min(230px, 55%); padding: 9px 10px; color: #49564d; background: rgba(255, 255, 255, .97); border: 1px solid #e3e9e3; border-radius: 7px; box-shadow: 0 3px 14px rgba(37, 54, 41, .12); font-size: 11.5px; pointer-events: none; }
+.chart-tooltip.right { transform: translate(10px, -10%); }
+.chart-tooltip.left { transform: translate(calc(-100% - 10px), -10%); }
+.chart-tooltip > strong { display: block; margin-bottom: 5px; color: #35463a; font-size: 12px; }
+.chart-tooltip-row { display: flex; align-items: center; gap: 6px; min-height: 18px; }
+.chart-tooltip-row i { width: 13px; height: 2px; flex: 0 0 auto; background: #929894; }
+.chart-tooltip-row i.tooltip-price { height: 0; background: none; border-top: 2px dashed #929894; }
+.chart-tooltip-row b { margin-left: auto; color: #46564a; font-variant-numeric: tabular-nums; }
+.chart-tooltip-trades { margin: 6px 0 0; padding: 5px 0 0 14px; border-top: 1px solid #edf0ed; }
+.chart-tooltip-trades li { padding: 2px 0; }
+.chart-tooltip-trades li.buy { color: #b84d43; }
+.chart-tooltip-trades li.sell { color: #34764d; }
+.chart-legend-note { padding: 4px 8px 0; color: #99a29c; font-size: 10.5px; text-align: right; }
 .chart-empty { display: grid; min-height: 180px; place-items: center; padding: 18px; color: #98a29c; background: #fbfcfa; border-top: 1px solid #f0f2ef; font-size: 14px; text-align: center; }
 .chart-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 18px 14px; padding: 8px 10px; color: #a45b50; background: #fbf1ee; border-radius: 6px; font-size: 12.6px; }
 .chart-error button { flex: 0 0 auto; padding: 4px 8px; color: #9c554a; background: #fff; border: 1px solid #efdad5; border-radius: 5px; font: inherit; }
@@ -274,6 +301,10 @@ textarea { display: block; width: 100%; min-height: 78px; resize: vertical; padd
   .dataset-controls label { min-width: min(100%, 210px); flex: 1 1 42%; font-size: 11.2px; }
   .dataset-trade-count { width: 100%; margin: 0; font-size: 11.2px; }
   .chart-legend { gap: 8px 11px; padding-right: 13px; padding-left: 13px; font-size: 11.2px; }
+  .chart-interaction-bar { align-items: flex-start; flex-direction: column; gap: 6px; padding-right: 13px; padding-left: 13px; }
+  .chart-controls { align-self: flex-end; }
+  .chart-range-label { padding-right: 13px; padding-left: 13px; }
+  .chart-tooltip { width: min(200px, 62%); font-size: 10.5px; }
   .chart-loading { font-size: 11.2px; white-space: normal; }
   .chart-empty { min-height: 140px; }
   .history-heading { align-items: flex-start; }
