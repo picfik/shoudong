@@ -113,6 +113,8 @@ h1 { margin: 10px 0 7px; color: #1b2d26; font-size: 37.8px; font-weight: 600; le
 .history-actions { display: flex; align-items: center; gap: 8px; }
 .quiet-button, .text-button { display: inline-flex; height: 30px; align-items: center; justify-content: center; gap: 6px; padding: 0 9px; color: #65756c; background: #fff; border: 1px solid #e7ebe7; border-radius: 6px; font-size: 12.6px; transition: background .16s, color .16s; }
 .quiet-button:hover:not(:disabled) { color: var(--green); background: #f6f9f6; }
+.dataset-delete-button { color: #a45b50; border-color: #f0dfda; }
+.dataset-delete-button:hover:not(:disabled) { color: #943f35; background: #fbefed; border-color: #e8c9c1; }
 .text-button { padding: 0 4px; color: #367353; border-color: transparent; }
 .text-button:hover { color: #1e583d; }
 .date-cell { color: #77827c !important; font-variant-numeric: tabular-nums; }

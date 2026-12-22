@@ -2,7 +2,9 @@ import {
   addPricesToDatabase,
   addTradeToDatabase,
   createEmptyDatabase,
+  deleteCsvDatasetFromDatabase,
   deleteTradeFromDatabase,
+  ledgerDatabasesEqual,
   mergeDatabases,
   parseLegacyJsonDatabase,
   type DailyPrice,
@@ -11,8 +13,8 @@ import {
 import { isTradeList, type Trade } from './portfolio'
 import {
   createSqliteFile,
-  getSqliteSchemaVersion,
-  parseSqliteFile
+  parseSqliteFile,
+  parseSqliteFileWithVersion
 } from './sqlite-database'
 
 const LEGACY_STORAGE_KEY = 'shoudong-etf-trades-v2'
@@ -83,9 +85,8 @@ async function readDatabaseUnlocked(): Promise<LedgerDatabase> {
   const bytes = await readSqliteFile()
   if (bytes) {
     const sqliteBytes = new Uint8Array(bytes)
-    const version = await getSqliteSchemaVersion(sqliteBytes)
-    const database = await parseSqliteFile(sqliteBytes)
-    if (version !== 2) await writeDatabaseUnlocked(database)
+    const { database, schemaVersion } = await parseSqliteFileWithVersion(sqliteBytes)
+    if (schemaVersion !== 3) await writeDatabaseUnlocked(database)
     return database
   }
 
@@ -124,6 +125,15 @@ export async function deleteTrade(id: string): Promise<LedgerDatabase> {
   return runExclusive(async () => {
     const database = await readDatabaseUnlocked()
     deleteTradeFromDatabase(database, id)
+    await writeDatabaseUnlocked(database)
+    return database
+  })
+}
+
+export async function deleteCsvDataset(id: string): Promise<LedgerDatabase> {
+  return runExclusive(async () => {
+    const database = await readDatabaseUnlocked()
+    deleteCsvDatasetFromDatabase(database, id)
     await writeDatabaseUnlocked(database)
     return database
   })
@@ -195,10 +205,12 @@ export async function exportDatabaseFile(): Promise<Uint8Array> {
 
 export async function mergeRemoteDatabase(
   remote: LedgerDatabase
-): Promise<LedgerDatabase> {
+): Promise<{ database: LedgerDatabase; changed: boolean }> {
   return runExclusive(async () => {
-    const merged = mergeDatabases(await readDatabaseUnlocked(), remote)
-    await writeDatabaseUnlocked(merged)
-    return merged
+    const current = await readDatabaseUnlocked()
+    const merged = mergeDatabases(current, remote)
+    const changed = !ledgerDatabasesEqual(current, merged)
+    if (changed) await writeDatabaseUnlocked(merged)
+    return { database: merged, changed }
   })
 }

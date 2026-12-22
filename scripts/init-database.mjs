@@ -8,7 +8,7 @@ const wasmPath = fileURLToPath(
 const SQL = await initSqlJs({ locateFile: () => wasmPath })
 const sqlite = new SQL.Database()
 sqlite.run(`
-  PRAGMA user_version = 2;
+  PRAGMA user_version = 3;
   CREATE TABLE datasets (
     id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,
@@ -39,6 +39,9 @@ sqlite.run(`
     PRIMARY KEY (code, date)
   );
   CREATE TABLE deleted_trade_ids (
+    id TEXT PRIMARY KEY NOT NULL
+  );
+  CREATE TABLE deleted_dataset_ids (
     id TEXT PRIMARY KEY NOT NULL
   );
 `)

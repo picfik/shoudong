@@ -4,14 +4,13 @@ import {
   createEmptyDatabase,
   createMigratedDatabase,
   isLedgerDatabase,
-  mergeDatabases,
   type DailyPrice,
   type LedgerDatabase,
   type TradeDataset
 } from './database'
 import { isTradeList, type Trade } from './portfolio'
 
-const SCHEMA_VERSION = 2
+const SCHEMA_VERSION = 3
 let sqlPromise: ReturnType<typeof initSqlJs> | undefined
 
 function getSql() {
@@ -20,19 +19,6 @@ function getSql() {
 }
 
 type SqliteConnection = InstanceType<Awaited<ReturnType<typeof getSql>>['Database']>
-
-export async function getSqliteSchemaVersion(bytes: Uint8Array): Promise<number> {
-  const SQL = await getSql()
-  let sqlite: InstanceType<typeof SQL.Database> | undefined
-  try {
-    sqlite = new SQL.Database(bytes)
-    return Number(sqlite.exec('PRAGMA user_version')[0]?.values[0]?.[0] ?? 0)
-  } catch {
-    throw new Error('SQLite 文件格式不正确或已损坏')
-  } finally {
-    sqlite?.close()
-  }
-}
 
 export async function createSqliteFile(
   database: LedgerDatabase = createEmptyDatabase()
@@ -73,6 +59,9 @@ export async function createSqliteFile(
         PRIMARY KEY (code, date)
       );
       CREATE TABLE deleted_trade_ids (
+        id TEXT PRIMARY KEY NOT NULL
+      );
+      CREATE TABLE deleted_dataset_ids (
         id TEXT PRIMARY KEY NOT NULL
       );
     `)
@@ -116,20 +105,27 @@ export async function createSqliteFile(
     for (const id of [...new Set(database.deletedTradeIds)].sort()) {
       sqlite.run('INSERT INTO deleted_trade_ids (id) VALUES (?)', [id])
     }
+    for (const id of [...new Set(database.deletedDatasetIds)].sort()) {
+      sqlite.run('INSERT INTO deleted_dataset_ids (id) VALUES (?)', [id])
+    }
     return sqlite.export()
   } finally {
     sqlite.close()
   }
 }
 
-export async function parseSqliteFile(bytes: Uint8Array): Promise<LedgerDatabase> {
+export async function parseSqliteFileWithVersion(
+  bytes: Uint8Array
+): Promise<{ database: LedgerDatabase; schemaVersion: number }> {
   const SQL = await getSql()
   let sqlite: InstanceType<typeof SQL.Database> | undefined
   try {
     sqlite = new SQL.Database(bytes)
     const version = Number(sqlite.exec('PRAGMA user_version')[0]?.values[0]?.[0] ?? 0)
-    if (version === 1) return parseVersionOneDatabase(sqlite)
-    if (version !== SCHEMA_VERSION) {
+    if (version === 1) {
+      return { database: parseVersionOneDatabase(sqlite), schemaVersion: version }
+    }
+    if (version !== 2 && version !== SCHEMA_VERSION) {
       throw new Error('SQLite 数据库版本不受支持')
     }
 
@@ -161,17 +157,20 @@ export async function parseSqliteFile(bytes: Uint8Array): Promise<LedgerDatabase
       fetchedAt: Number(row[3])
     }))
     const deletedTradeIds = readDeletedIds(sqlite)
+    const deletedDatasetIds =
+      version === SCHEMA_VERSION ? readDeletedDatasetIds(sqlite) : []
     const database: LedgerDatabase = {
-      version: 2,
+      version: 3,
       datasets,
       trades,
       prices,
-      deletedTradeIds
+      deletedTradeIds,
+      deletedDatasetIds
     }
     if (!isLedgerDatabase(database)) {
       throw new Error('SQLite 数据库格式不正确')
     }
-    return mergeDatabases(createEmptyDatabase(), database)
+    return { database, schemaVersion: version }
   } catch (error) {
     if (
       error instanceof Error &&
@@ -184,6 +183,10 @@ export async function parseSqliteFile(bytes: Uint8Array): Promise<LedgerDatabase
   } finally {
     sqlite?.close()
   }
+}
+
+export async function parseSqliteFile(bytes: Uint8Array): Promise<LedgerDatabase> {
+  return (await parseSqliteFileWithVersion(bytes)).database
 }
 
 function readCurrentTrades(sqlite: SqliteConnection): Trade[] {
@@ -245,5 +248,11 @@ function parseVersionOneDatabase(sqlite: SqliteConnection): LedgerDatabase {
 function readDeletedIds(sqlite: SqliteConnection): string[] {
   return (
     sqlite.exec('SELECT id FROM deleted_trade_ids ORDER BY id')[0]?.values ?? []
+  ).map((row) => String(row[0]))
+}
+
+function readDeletedDatasetIds(sqlite: SqliteConnection): string[] {
+  return (
+    sqlite.exec('SELECT id FROM deleted_dataset_ids ORDER BY id')[0]?.values ?? []
   ).map((row) => String(row[0]))
 }

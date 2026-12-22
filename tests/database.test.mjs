@@ -7,8 +7,10 @@ import {
   addTradeToDatabase,
   addPricesToDatabase,
   createEmptyDatabase,
+  deleteCsvDatasetFromDatabase,
   deleteTradeFromDatabase,
   isLedgerDatabase,
+  ledgerDatabasesEqual,
   mergeDatabases,
   parseLegacyJsonDatabase
 } from '../src/lib/database.ts'
@@ -41,7 +43,7 @@ test('checked-in database uses the current dataset and market-price schema', asy
 
   const sqlite = new SQL.Database(new Uint8Array(bytes))
   try {
-    assert.equal(sqlite.exec('PRAGMA user_version')[0].values[0][0], 2)
+    assert.equal(sqlite.exec('PRAGMA user_version')[0].values[0][0], 3)
     assert.deepEqual(
       sqlite.exec('SELECT id, name, kind FROM datasets')[0].values,
       [['manual', '手动录入', 'manual']]
@@ -50,6 +52,10 @@ test('checked-in database uses the current dataset and market-price schema', asy
     assert.deepEqual(sqlite.exec('SELECT * FROM daily_prices')[0]?.values ?? [], [])
     assert.deepEqual(
       sqlite.exec('SELECT * FROM deleted_trade_ids')[0]?.values ?? [],
+      []
+    )
+    assert.deepEqual(
+      sqlite.exec('SELECT * FROM deleted_dataset_ids')[0]?.values ?? [],
       []
     )
   } finally {
@@ -82,10 +88,20 @@ test('migrates legacy version-one snapshots and maps notes to strategies', () =>
     deletedTradeIds: []
   }))
 
-  assert.equal(migrated.version, 2)
+  assert.equal(migrated.version, 3)
   assert.equal(migrated.trades[0].datasetId, 'manual')
   assert.equal(migrated.trades[0].strategy, '趋势策略')
   assert.equal(migrated.trades[0].position, 100)
+})
+
+test('migrates version-two JSON snapshots to the current dataset tombstone schema', () => {
+  const legacy = { ...createEmptyDatabase(), version: 2 }
+  delete legacy.deletedDatasetIds
+
+  const migrated = parseLegacyJsonDatabase(JSON.stringify(legacy))
+
+  assert.equal(migrated.version, 3)
+  assert.deepEqual(migrated.deletedDatasetIds, [])
 })
 
 test('merges trades by id and keeps the imported version of duplicates', () => {
@@ -104,6 +120,18 @@ test('merges trades by id and keeps the imported version of duplicates', () => {
       { id: 'buy-2', price: 3.5 }
     ]
   )
+})
+
+test('compares database snapshots without depending on object identity', () => {
+  const database = createEmptyDatabase()
+  addTradeToDatabase(database, trade('same'))
+  const equivalent = mergeDatabases(createEmptyDatabase(), database)
+
+  assert.notEqual(database, equivalent)
+  assert.equal(ledgerDatabasesEqual(database, equivalent), true)
+
+  equivalent.trades[0] = { ...equivalent.trades[0], profit: 10 }
+  assert.equal(ledgerDatabasesEqual(database, equivalent), false)
 })
 
 test('merges snapshots without restoring trades deleted on either device', () => {
@@ -128,29 +156,46 @@ test('deleting a trade records a tombstone', () => {
   assert.deepEqual(database.deletedTradeIds, ['buy-1'])
 })
 
-test('deletes one CSV trade without removing its dataset or sibling records', () => {
-  const database = createEmptyDatabase()
+test('deletes every trade in one CSV dataset and records dataset/trade tombstones', () => {
+  const local = createEmptyDatabase()
   const dataset = {
     id: 'csv-file-1',
     name: 'trades.csv',
     kind: 'csv',
     createdAt: 1767225600000
   }
-  database.datasets.push(dataset)
-  addTradeToDatabase(database, {
+  local.datasets.push(dataset)
+  addTradeToDatabase(local, {
     ...trade('csv-row-1'),
     datasetId: dataset.id
   })
-  addTradeToDatabase(database, {
+  addTradeToDatabase(local, {
     ...trade('csv-row-2'),
     datasetId: dataset.id
   })
+  deleteCsvDatasetFromDatabase(local, dataset.id)
 
-  deleteTradeFromDatabase(database, 'csv-row-1')
+  const remote = createEmptyDatabase()
+  remote.datasets.push(dataset)
+  addTradeToDatabase(remote, {
+    ...trade('csv-row-1'),
+    datasetId: dataset.id
+  })
+  addTradeToDatabase(remote, {
+    ...trade('csv-row-2'),
+    datasetId: dataset.id
+  })
+  addTradeToDatabase(remote, {
+    ...trade('csv-row-from-another-device'),
+    datasetId: dataset.id
+  })
 
-  assert.deepEqual(database.trades.map(({ id }) => id), ['csv-row-2'])
-  assert.ok(database.datasets.some(({ id }) => id === dataset.id))
-  assert.deepEqual(database.deletedTradeIds, ['csv-row-1'])
+  const merged = mergeDatabases(local, remote)
+
+  assert.deepEqual(merged.trades, [])
+  assert.deepEqual(merged.datasets.map(({ id }) => id), ['manual'])
+  assert.deepEqual(merged.deletedTradeIds, ['csv-row-1', 'csv-row-2'])
+  assert.deepEqual(merged.deletedDatasetIds, [dataset.id])
 })
 
 test('merges datasets and keeps the freshest daily price per ETF date', () => {

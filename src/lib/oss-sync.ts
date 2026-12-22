@@ -1,13 +1,13 @@
 import {
   createEmptyDatabase,
+  ledgerDatabasesEqual,
   parseLegacyJsonDatabase,
   type LedgerDatabase
 } from './database'
 import { mergeRemoteDatabase } from './storage'
 import {
   createSqliteFile,
-  getSqliteSchemaVersion,
-  parseSqliteFile
+  parseSqliteFileWithVersion
 } from './sqlite-database'
 
 const OSS_OBJECT_URL =
@@ -48,10 +48,10 @@ async function readRemoteDatabase(): Promise<RemoteDatabase> {
     throw new Error(`无法拉取 OSS SQLite 数据库（HTTP ${response.status}）`)
   }
   const bytes = new Uint8Array(await response.arrayBuffer())
-  const version = await getSqliteSchemaVersion(bytes)
+  const parsed = await parseSqliteFileWithVersion(bytes)
   return {
-    database: await parseSqliteFile(bytes),
-    isCurrentSqlite: version === 2
+    database: parsed.database,
+    isCurrentSqlite: parsed.schemaVersion === 3
   }
 }
 
@@ -74,24 +74,29 @@ async function writeRemoteDatabase(database: LedgerDatabase): Promise<void> {
   }
 }
 
-function databasesMatch(first: LedgerDatabase, second: LedgerDatabase): boolean {
-  return JSON.stringify(first) === JSON.stringify(second)
-}
-
 /** Polls OSS, merges changes into the local SQLite file, and migrates legacy JSON. */
-export async function syncDatabaseWithOSS(): Promise<number> {
+export async function syncDatabaseWithOSS(): Promise<{
+  database: LedgerDatabase
+  changed: boolean
+}> {
   const remote = await readRemoteDatabase()
-  const merged = await mergeRemoteDatabase(remote.database)
-  if (!remote.isCurrentSqlite || !databasesMatch(remote.database, merged)) {
-    await writeRemoteDatabase(merged)
+  const result = await mergeRemoteDatabase(remote.database)
+  if (
+    !remote.isCurrentSqlite ||
+    !ledgerDatabasesEqual(remote.database, result.database)
+  ) {
+    await writeRemoteDatabase(result.database)
   }
-  return merged.trades.length
+  return result
 }
 
 /** Merges the latest OSS snapshot with local changes, then uploads the result. */
-export async function pushDatabaseToOSS(): Promise<number> {
+export async function pushDatabaseToOSS(): Promise<{
+  database: LedgerDatabase
+  changed: boolean
+}> {
   const remote = await readRemoteDatabase()
-  const merged = await mergeRemoteDatabase(remote.database)
-  await writeRemoteDatabase(merged)
-  return merged.trades.length
+  const result = await mergeRemoteDatabase(remote.database)
+  await writeRemoteDatabase(result.database)
+  return result
 }

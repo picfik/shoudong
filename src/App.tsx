@@ -14,7 +14,8 @@ import {
   loadDatabase,
   addTrade as storeTrade,
   saveDailyPrices,
-  deleteTrade as removeTrade
+  deleteTrade as removeTrade,
+  deleteCsvDataset as removeCsvDataset
 } from './lib/storage'
 import {
   MANUAL_DATASET_ID,
@@ -220,9 +221,11 @@ function App() {
     setCloudStatus('syncing')
     setCloudError('')
     try {
-      if (mode === 'push') await pushDatabaseToOSS()
-      else await syncDatabaseWithOSS()
-      applyDatabase(await loadDatabase())
+      const result =
+        mode === 'push'
+          ? await pushDatabaseToOSS()
+          : await syncDatabaseWithOSS()
+      if (result.changed) applyDatabase(result.database)
       setCloudStatus('synced')
       setLastCloudSync(new Date().toLocaleTimeString('zh-CN'))
       if (notify) showNotice('数据库已同步到 OSS')
@@ -423,6 +426,30 @@ function App() {
     }
   }
 
+  async function deleteDataset(datasetId: string) {
+    const dataset = datasets.find((item) => item.id === datasetId)
+    if (!dataset || dataset.kind !== 'csv') return
+    const tradeCount = trades.filter(
+      (trade) => trade.datasetId === datasetId
+    ).length
+    if (
+      !window.confirm(
+        `删除 CSV 数据集「${dataset.name}」及其中全部 ${tradeCount} 条交易记录？此操作会同步到其他终端，无法撤销。`
+      )
+    ) return
+    try {
+      applyDatabase(await removeCsvDataset(datasetId))
+      if (selectedDatasetId === datasetId) {
+        setSelectedDatasetId(MANUAL_DATASET_ID)
+        setSelectedCode('')
+      }
+      showNotice(`已删除「${dataset.name}」及其 ${tradeCount} 条交易记录`)
+      await runOSSSync('push', true)
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : '删除 CSV 数据集失败')
+    }
+  }
+
   async function installApp() {
     if (!installPrompt) return
     await installPrompt.prompt()
@@ -512,6 +539,7 @@ function App() {
                 setPage('entry')
               }}
               onDelete={deleteTrade}
+              onDeleteDataset={deleteDataset}
               onExport={exportData}
               onImport={() => importRef.current?.click()}
               onImportCsv={() => csvImportRef.current?.click()}
@@ -554,6 +582,7 @@ function Overview({
   onCodeChange,
   onNewTrade,
   onDelete,
+  onDeleteDataset,
   onExport,
   onImport,
   onImportCsv,
@@ -574,11 +603,15 @@ function Overview({
   onCodeChange: (code: string) => void
   onNewTrade: (side?: TradeSide) => void
   onDelete: (trade: Trade) => void | Promise<void>
+  onDeleteDataset: (datasetId: string) => void | Promise<void>
   onExport: () => void | Promise<void>
   onImport: () => void
   onImportCsv: () => void
   storageReady: boolean
 }) {
+  const selectedDataset = datasets.find(
+    (dataset) => dataset.id === selectedDatasetId
+  )
   const latestTrades = [...trades].sort(
     (a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt
   )
@@ -694,6 +727,16 @@ function Overview({
         <div className="section-heading history-heading">
           <div><h2>数据集交易记录</h2><p>每个 CSV 文件独立统计；手动录入单独保存在「手动录入」数据集</p></div>
           <div className="history-actions">
+            {selectedDataset?.kind === 'csv' && (
+              <button
+                className="quiet-button dataset-delete-button"
+                type="button"
+                onClick={() => onDeleteDataset(selectedDataset.id)}
+                disabled={!storageReady}
+              >
+                <Icon name="trash" size={15} />删除此 CSV 数据集
+              </button>
+            )}
             <button className="quiet-button" onClick={onImportCsv} disabled={!storageReady}><Icon name="upload" size={15} />导入 CSV</button>
             <button className="quiet-button" onClick={onImport} disabled={!storageReady}><Icon name="upload" size={15} />导入备份</button>
             <button className="quiet-button" onClick={onExport} disabled={!storageReady}><Icon name="download" size={15} />导出 SQLite</button>
@@ -720,14 +763,16 @@ function Overview({
                     <td>{percent(trade.returnRate)}</td>
                     <td className="note-cell" title={trade.strategy || '—'}>{trade.strategy || <span className="muted">—</span>}</td>
                     <td>
-                      <button
-                        className="row-delete-button"
-                        aria-label={`删除 ${trade.date} ${trade.code} ${trade.side === 'buy' ? '买入' : '卖出'}记录`}
-                        title="只删除当前这一条交易"
-                        onClick={() => onDelete(trade)}
-                      >
-                        <Icon name="trash" size={15} />删除
-                      </button>
+                      {selectedDataset?.kind === 'manual' && (
+                        <button
+                          className="row-delete-button"
+                          aria-label={`删除 ${trade.date} ${trade.code} ${trade.side === 'buy' ? '买入' : '卖出'}记录`}
+                          title="只删除当前这一条手动交易"
+                          onClick={() => onDelete(trade)}
+                        >
+                          <Icon name="trash" size={15} />删除
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
